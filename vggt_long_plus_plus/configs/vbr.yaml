@@ -1,0 +1,11 @@
+extends: base.yaml
+dataset:
+  root: dataset/vbr/processed_sequences
+  sequences:
+  - colosseo_train0
+  - campus_train0
+  - campus_train1
+  - pincio_train0
+  - spagna_train0
+  - diag_train0
+  - ciampino_train1

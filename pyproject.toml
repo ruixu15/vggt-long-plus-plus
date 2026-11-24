@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vggt-long-plus-plus"
+version = "0.1.0"
+description = "Streaming 3D reconstruction of long monocular sequences"
+readme = "README.md"
+license = "LicenseRef-VGGT"
+license-files = ["LICENSE.txt", "licenses/*.txt", "licenses/README.md"]
+requires-python = ">=3.10"
+dynamic = ["dependencies", "optional-dependencies"]
+
+[project.scripts]
+vggt-long-plus-plus = "vggt_long_plus_plus.__main__:main"
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements/core.txt"]}
+
+[tool.setuptools.dynamic.optional-dependencies]
+reconstruction = {file = ["requirements/reconstruction.txt"]}
+data = {file = ["requirements/data.txt"]}
+evaluation = {file = ["requirements/data.txt", "requirements/metrics.txt"]}
+e57 = {file = ["requirements/e57.txt"]}
+
+[tool.setuptools.packages.find]
+include = ["vggt_long_plus_plus*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+vggt_long_plus_plus = ["configs/*.yaml"]
+"vggt_long_plus_plus.evaluation.oxford_map" = ["kernels.cu", "README.md"]
+
+[tool.ruff]
+target-version = "py310"
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+[tool.ruff.lint.per-file-ignores]
+"vggt_long_plus_plus/models/**/*.py" = ["E741"]

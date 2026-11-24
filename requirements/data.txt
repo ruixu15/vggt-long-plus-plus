@@ -1,0 +1,5 @@
+PyYAML>=6
+Pillow>=10
+opencv-python-headless==4.10.0.84
+OpenEXR>=3.3
+tqdm>=4.66

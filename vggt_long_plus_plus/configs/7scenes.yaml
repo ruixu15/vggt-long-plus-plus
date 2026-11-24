@@ -1,0 +1,27 @@
+extends: base.yaml
+model:
+  image_width: 518
+dataset:
+  root: dataset/indoor_reconstruction/seven_scenes
+  sequences:
+  - chess_seq-03
+  - chess_seq-05
+  - fire_seq-03
+  - fire_seq-04
+  - heads_seq-01
+  - office_seq-02
+  - office_seq-06
+  - office_seq-07
+  - office_seq-09
+  - pumpkin_seq-01
+  - pumpkin_seq-07
+  - redkitchen_seq-03
+  - redkitchen_seq-04
+  - redkitchen_seq-06
+  - redkitchen_seq-12
+  - redkitchen_seq-14
+  - stairs_seq-01
+  - stairs_seq-04
+# Preview samples; dense evaluation reads the full prediction grids.
+mapping:
+  sample_ratio: 0.05

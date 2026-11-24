@@ -1,0 +1,1 @@
+"""Disk-backed system state."""

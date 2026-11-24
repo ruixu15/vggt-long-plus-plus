@@ -1,0 +1,18 @@
+extends: base.yaml
+model:
+  image_width: 518
+dataset:
+  root: dataset/indoor_reconstruction/neural_rgbd
+  sequences:
+  - breakfast_room
+  - complete_kitchen
+  - green_room
+  - grey_white_room
+  - kitchen
+  - morning_apartment
+  - staircase
+  - thin_geometry
+  - whiteroom
+# Preview samples; dense evaluation reads the full prediction grids.
+mapping:
+  sample_ratio: 0.05

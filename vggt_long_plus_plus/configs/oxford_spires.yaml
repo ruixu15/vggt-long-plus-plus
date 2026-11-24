@@ -1,0 +1,16 @@
+extends: base.yaml
+model:
+  image_width: 518
+dataset:
+  root: dataset/oxford_spires/processed_sequences
+  sequences:
+  - keble-college-02
+  - keble-college-03
+  - keble-college-04
+  - keble-college-05
+  - observatory-quarter-01
+  - observatory-quarter-02
+  - christ-church-02
+  - christ-church-03
+  - christ-church-05
+  - bodleian-library-02

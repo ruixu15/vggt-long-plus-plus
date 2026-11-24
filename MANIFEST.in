@@ -1,0 +1,4 @@
+include requirements.txt
+include requirements/evaluation.txt
+include scripts/download_weights.sh
+include assets/pipeline.png assets/reconstructions.jpg

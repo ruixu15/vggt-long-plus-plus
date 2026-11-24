@@ -1,0 +1,93 @@
+# One shared algorithm. Benchmark profiles supply dataset inputs and image width.
+system:
+  seed: 42
+  device: cuda
+model:
+  weights: weights/Pi3/model.safetensors
+  image_width: 504
+  frame_order_mode: random_shuffle
+local_chunk:
+  chunk_size: 20
+  chunk_overlap: 3
+keyframe_chunk:
+  use_adapted_weights: true
+  angular_parallax_threshold: 0.1
+  input_width: 336
+  chunk_size: 75
+  chunk_overlap: 25
+loop_chunk:
+  use_adapted_weights: true
+  detector:
+    salad_weights: weights/dino_salad.ckpt
+    image_size:
+    - 336
+    - 336
+    batch_size: 32
+    similarity_threshold: 0.75
+    top_k: 5
+    min_frame_separation: 80
+    chord_arc_threshold: 0.85
+    nms_chunk_radius: 2
+    rotation_threshold_deg: 90.0
+alignment:
+  confidence_threshold_ratio: 0.1
+  scale:
+    linear_solver: normal_equations
+    local_local:
+      enabled: true
+    huber_delta: 0.1
+    max_iterations: 30
+    convergence_tolerance: 1.0e-09
+    optimize_every_keyframe: 1
+    use_depth_confidence_intersection: true
+  pose:
+    sequential_weight: 1.0
+    loop_weight: 1.0
+    max_iterations: 30
+    lambda_initial: 1.0e-06
+    huber_delta: 0.1
+    linear_solver: normal_equations
+    relative_cost_tolerance: 1.0e-06
+  depth:
+    enabled: true
+    segmentation_scale: 0.5
+    temporal_iou_threshold: 0.3
+  calibration: true
+image_matching:
+  frame_interval: 5
+  confidence_threshold_ratio: 0.75
+online_adaptation:
+  enabled: true
+  activation_checkpoint: false
+  head_checkpoint: true
+  lora:
+    global_blocks:
+    - 10
+    - 11
+    - 12
+    - 13
+    - 14
+    - 15
+    rank: 64
+    alpha: 64
+  optimizer:
+    learning_rate: 0.0005
+    weight_decay: 0.01
+    # Independent retention for the gradient and squared-gradient moments.
+    beta1: 0.5
+    beta2: 0.999
+  loss:
+    intrinsic_huber_delta: 0.1
+    lambda_rotation: 1.0
+    lambda_translation: 1.0
+    lambda_f: 1.0
+    lambda_c: 1.0
+    lambda_intrinsic: 0.5
+    translation_motion_threshold: 0.01
+    epsilon: 1.0e-06
+    lambda_epipolar: 1
+    epipolar_huber_delta_px: 1.0
+    epipolar_motion_threshold: 0.01
+mapping:
+  confidence_threshold_ratio: 0.75
+  sample_ratio: 0.015

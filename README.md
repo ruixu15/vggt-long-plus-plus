@@ -1,0 +1,170 @@
+# VGGT-Long++: Optimize Scale, Align Geometry, and Adapt Online for Globally Consistent Long-Sequence 3D Reconstruction.
+
+**Related repo:** [VGGT-Long](https://github.com/DengKaiCQ/VGGT-Long) · [Pi-Long](https://github.com/DengKaiCQ/Pi-Long)
+
+This repository contains the source code for our work.
+
+**[VGGT-Long++: Optimize Scale, Align Geometry, and Adapt Online for Globally Consistent Long-Sequence 3D Reconstruction](https://ruixu15.github.io/vggt-long-plus-plus/)**
+
+**Abstract.** Extending feed-forward foundation models to long-sequence 3D reconstruction typically relies on registering adjacent overlapping chunks reconstructed independently. However, the same images may yield inconsistent geometric predictions across chunks, causing drift and degrading global reconstruction quality during sequential registration. VGGT-Long mitigates this issue through loop constraints and global Sim(3) optimization. Yet adjacent registration constraints still rely on local overlaps, while joint Sim(3) optimization may allow scale and pose errors to compensate for one another. A single similarity transformation also cannot fully resolve geometric discrepancies between chunks. Motivated by these observations, we propose **VGGT-Long++**, which extends this framework toward globally consistent long-sequence 3D reconstruction. Specifically, scale-wise graph optimization exploits long-range scale constraints from jointly reconstructed keyframe chunks to refine the registration chain of local chunks. Depth and affine alignment corrects residual geometric discrepancies across registered chunks through layer-wise depth adjustments and chunk-wise affine transformations. Camera-guided online adaptation further combines consistency and epipolar supervision to progressively improve the accuracy and cross-chunk consistency of subsequent predictions. Without additional offline training, VGGT-Long++ achieves state-of-the-art trajectory accuracy using uncalibrated monocular RGB, with average ATE RMSEs of 10.55, 1.41, and 3.59 m on KITTI, Oxford Spires, and VBR, respectively. Further evaluations demonstrate improved dense reconstruction quality and efficient streaming execution.
+
+![VGGT-Long++ pipeline](assets/pipeline.png)
+
+### 📰 News
+
+- `[30 Nov 2026]` The paper and code are now publicly available.
+- `[24 Nov 2026]` Released the reconstruction and evaluation code.
+
+## 1. Environment Setup
+
+### Installation
+
+We use Ubuntu 26.04, Python 3.10, CUDA 11.8, and an NVIDIA RTX 4090 GPU (48 GB VRAM). Run the following commands from the repository root.
+
+```bash
+conda create -n vggt-long-plus-plus python=3.10 -y
+conda activate vggt-long-plus-plus
+pip install torch==2.5.1 torchvision==0.20.1 xformers==0.0.28.post3 \
+    --index-url https://download.pytorch.org/whl/cu118
+pip install -r requirements.txt
+```
+
+### Download Pretrained Weights
+
+Run the following script to download the pretrained π³ and SALAD weights to `weights/`.
+
+```bash
+bash scripts/download_weights.sh
+```
+
+## 2. Quick Start
+
+Name your RGB frames in temporal order (e.g., `000001.jpg`, `000002.jpg`) and choose a new output directory.
+
+```bash
+vggt-long-plus-plus --images /path/to/images --output outputs/my-sequence
+```
+
+### Output Structure
+
+```text
+outputs/my-sequence/
+├── final_map.ply       # Colored point cloud after confidence filtering and sampling
+├── trajectory.txt      # One camera-to-world pose per frame
+├── local/              # Depth, confidence, camera parameters, and depth adjustments per chunk
+├── map_cameras.npz     # Aligned cameras, frame assignments, and chunk-to-world transforms
+└── stream_map.sqlite3  # Streaming map database
+```
+
+### Configuration
+
+Use `--config path/to/config.yaml` to override the [default settings](vggt_long_plus_plus/configs/base.yaml).
+
+<details>
+<summary>Reconstruct a video with FFmpeg</summary>
+
+```bash
+mkdir -p dataset/my-video
+ffmpeg -i video.mp4 -vf fps=10 dataset/my-video/%06d.png
+vggt-long-plus-plus --images dataset/my-video --output outputs/my-video
+```
+
+</details>
+
+## 3. Dataset Preparation (Optional)
+
+Official downloads · [KITTI Odometry](https://www.cvlibs.net/datasets/kitti/eval_odometry.php) · [Oxford Spires](https://huggingface.co/datasets/ori-drs/oxford_spires_dataset) · [VBR](https://github.com/rvp-group/vbr-devkit#download-sequences) · [7-Scenes](https://www.microsoft.com/en-us/research/project/rgb-d-dataset-7-scenes/) · [NeuralRGBD](https://kaldir.vc.in.tum.de/neural_rgbd/neural_rgbd_data.zip)
+
+`prepare` processes the full evaluation split by default. For KITTI (sequences 00–10), the example reads `data_odometry_color.zip` and `data_odometry_poses.zip` from `/data/raw/kitti`.
+
+```bash
+pip install -e '.[data]'
+vggt-long-plus-plus prepare kitti --source /data/raw/kitti --output /data/kitti
+```
+
+<details>
+<summary>Expected dataset layouts</summary>
+
+| Dataset | Path from dataset root | Contents |
+| --- | --- | --- |
+| `kitti` | `.` | `sequences/<seq>/image_2/`, `poses/<seq>.txt` |
+| `oxford_spires` | `<seq>/` | `images/`, `poses_c2w.txt`, `intrinsics.txt` |
+| `vbr` | `<seq>/` | `camera_left/data/`, `frames.txt`, `ground_truth.txt` |
+| `7scenes`, `nrgbd` | `<seq>/gt/` | `rgb/`, `depth/`, `traj.txt`, `intrinsics.txt` |
+
+</details>
+
+For raw VBR bags, install the decoder with `pipx install vbr-devkit==1.0.1`.
+
+## 4. Evaluation
+
+Evaluate a single sequence with `eval trajectory` or `eval dense`. Both read from the reconstruction output directory (`--prediction`) and print the results as JSON.
+
+```bash
+pip install -e '.[evaluation]'
+```
+
+### Camera Trajectory
+
+Compare the estimated poses in `trajectory.txt` with ground truth on KITTI Odometry (`kitti`), Oxford Spires (`oxford_spires`), or VBR (`vbr`).
+
+```bash
+# Reconstruct KITTI sequence 04
+vggt-long-plus-plus --benchmark kitti --sequence 04 \
+    --data-root /data/kitti --output outputs/kitti/04
+
+# Evaluate the trajectory
+vggt-long-plus-plus eval trajectory kitti --sequence 04 \
+    --data-root /data/kitti --prediction outputs/kitti/04
+```
+
+### Dense Reconstruction
+
+On Oxford Spires, `eval dense` compares the reconstructed map with the laser scan. [Prepare the reference for your sequence](vggt_long_plus_plus/evaluation/oxford_map/README.md).
+
+```bash
+vggt-long-plus-plus eval dense oxford_spires \
+    --reference references/christ-church-02 \
+    --prediction outputs/oxford_spires/christ-church-02
+```
+
+<details>
+<summary>Indoor benchmarks · 7-Scenes (<code>7scenes</code>) and NeuralRGBD (<code>nrgbd</code>)</summary>
+
+The evaluator reads the RGB-D reference from `<seq>/gt/`.
+
+```bash
+vggt-long-plus-plus eval dense 7scenes --sequence heads_seq-01 \
+    --data-root /data/seven_scenes --prediction outputs/7scenes/heads_seq-01
+```
+
+</details>
+
+## Reconstruction Gallery
+
+<p align="center"><a href="assets/reconstructions.jpg"><img src="assets/reconstructions.jpg" width="720" alt="Full reconstructions of Colosseo-0, Oxford Bodleian-02 and KITTI 02, with a close-up of the Oxford street corner"></a></p>
+
+<p align="center"><em>VBR Colosseo-0 (top), Oxford Spires Bodleian-02 (left), and KITTI 02 (right).</em></p>
+
+## Acknowledgements
+
+Our project builds upon [VGGT-Long](https://github.com/DengKaiCQ/VGGT-Long) and [π³](https://github.com/yyfz/Pi3). We sincerely thank the authors for their excellent work and open-source contributions.
+
+## Citation
+
+```bibtex
+@misc{xu2026vggtlongoptimizescalealign,
+  title = {{VGGT-Long++}: Optimize Scale, Align Geometry, and Adapt Online
+           for Globally Consistent Long-Sequence {3D} Reconstruction},
+  author = {Rui Xu and Kai Deng and Siyuan Gao and Yigong Zhang and Jin Xie},
+  year = {2026},
+  eprint = {2611.41137},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.CV},
+  url = {https://arxiv.org/abs/2611.41137}
+}
+```
+
+## License
+
+This project is licensed under the [VGGT License](LICENSE.txt). Third-party components and pretrained weights retain their respective licenses. See the [third-party notices](licenses/README.md) for details.
