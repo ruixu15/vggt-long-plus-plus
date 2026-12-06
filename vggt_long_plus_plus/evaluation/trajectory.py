@@ -1,4 +1,4 @@
-"""Evaluate camera-to-world trajectories against benchmark ground truth."""
+"""Evaluate camera-to-world trajectories against reference poses."""
 
 from pathlib import Path
 
@@ -31,8 +31,18 @@ def ground_truth(root, benchmark, sequence):
     return load_poses(path, np.float32)
 
 
-def score_trajectory(benchmark, sequence, run, data_root=None):
-    root = data_root or Path(load_config(benchmark)["dataset"]["root"])
+def score_trajectory(benchmark, sequence, run, data_root=None, *, reference_path=None):
+    if reference_path is None:
+        if sequence is None:
+            raise ValueError("Benchmark trajectory evaluation requires --sequence")
+        root = data_root or Path(load_config(benchmark)["dataset"]["root"])
+        reference = ground_truth(root, benchmark, sequence)
+    else:
+        if benchmark is not None or sequence is not None or data_root is not None:
+            raise ValueError(
+                "--reference cannot be combined with a benchmark, --sequence or --data-root"
+            )
+        reference = load_poses(reference_path)
+        sequence = run.resolve().name
     predicted = load_poses(run / "trajectory.txt")
-    reference = ground_truth(root, benchmark, sequence)
     return {"sequence": sequence, **trajectory_metrics(predicted, reference)}

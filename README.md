@@ -45,6 +45,18 @@ Name your RGB frames in temporal order (e.g., `000001.jpg`, `000002.jpg`) and ch
 vggt-long-plus-plus --images /path/to/images --output outputs/my-sequence
 ```
 
+<details>
+<summary>Evaluate your trajectory (optional)</summary>
+
+Save the reference poses in input frame order, one camera-to-world matrix per line (row-major 3×4 or 4×4, OpenCV axes, translation in meters). [Evaluation setup](#4-evaluation)
+
+```bash
+vggt-long-plus-plus eval trajectory --prediction outputs/my-sequence \
+    --reference /path/to/poses_c2w.txt
+```
+
+</details>
+
 ### Output Structure
 
 ```text

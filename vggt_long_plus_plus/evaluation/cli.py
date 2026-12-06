@@ -6,8 +6,10 @@ from pathlib import Path
 from ..config import BENCHMARK_NAMES
 
 
-def add_sequence_arguments(parser):
-    parser.add_argument("--sequence", required=True, help="reference sequence name")
+def add_sequence_arguments(parser, *, require_sequence=True):
+    parser.add_argument(
+        "--sequence", required=require_sequence, help="benchmark sequence name"
+    )
     parser.add_argument(
         "--data-root", type=Path, help="dataset root (default: benchmark profile)"
     )
@@ -30,8 +32,20 @@ def add_evaluation_commands(parser):
         help="camera trajectory accuracy",
         description="Evaluate camera-to-world poses from trajectory.txt.",
     )
-    trajectory.add_argument("benchmark", choices=("kitti", "oxford_spires", "vbr"))
-    add_sequence_arguments(trajectory)
+    source = trajectory.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "benchmark",
+        nargs="?",
+        choices=("kitti", "oxford_spires", "vbr"),
+        help="benchmark to evaluate (requires --sequence)",
+    )
+    source.add_argument(
+        "--reference",
+        type=Path,
+        metavar="FILE",
+        help="camera-to-world poses in input frame order",
+    )
+    add_sequence_arguments(trajectory, require_sequence=False)
 
     dense = tasks.add_parser("dense", help="dense reconstruction quality")
     datasets = dense.add_subparsers(
@@ -79,7 +93,11 @@ def evaluate(args):
         from .trajectory import score_trajectory
 
         result = score_trajectory(
-            args.benchmark, args.sequence, args.prediction, args.data_root
+            args.benchmark,
+            args.sequence,
+            args.prediction,
+            args.data_root,
+            reference_path=args.reference,
         )
     elif args.benchmark == "oxford_spires":
         from .oxford_map.evaluate import evaluate_directory
