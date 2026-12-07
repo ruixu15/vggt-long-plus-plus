@@ -1,0 +1,15 @@
+# Optional π⁴ backbone (model.backbone: pi4). π⁴ pins PyTorch 2.12.1 / Triton 3.7.1, which conflicts with
+# requirements/reconstruction.txt (PyTorch 2.5.1), so install it in a separate environment:
+#   pip install -r requirements/pi4.txt && pip install --no-deps -e .
+# Tested with Python 3.11, PyTorch 2.12.1+cu126 and Triton 3.7.1 on NVIDIA H20.
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.12.1
+triton==3.7.1
+pi4 @ git+https://github.com/yyfz/Pi4.git@ee0d1f041b3b7cf5a7164d23722ec03673eb2e67
+-r core.txt
+safetensors>=0.4
+PyYAML>=6
+Pillow>=10
+opencv-python-headless
+faiss-cpu>=1.8
+tqdm>=4.66

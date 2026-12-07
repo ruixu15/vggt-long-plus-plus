@@ -71,6 +71,36 @@ vggt-long-plus-plus --images dataset/my-video --output outputs/my-video
 
 </details>
 
+<details>
+<summary>Optional π⁴ backbone with a metric-scale prior</summary>
+
+[π⁴](https://github.com/yyfz/Pi4) can replace π³ for local, keyframe and loop chunks. It predicts a metric
+scale for every chunk, so `alignment.scale.metric_prior_weight` adds a unary term to the scale graph that keeps
+each chunk's scale close to that prediction instead of re-estimating it only from overlapping frames.
+π⁴ pins PyTorch 2.12.1, so install it in a separate environment.
+
+```bash
+pip install -r requirements/pi4.txt && pip install --no-deps -e .
+mkdir -p weights/Pi4 && curl -L -o weights/Pi4/model.safetensors \
+    https://huggingface.co/yyfz233/Pi4/resolve/59f307317fb630c9c5a5aa635038d98ed106aaf5/model.safetensors
+vggt-long-plus-plus --images /path/to/images --output outputs/my-sequence \
+    --config vggt_long_plus_plus/configs/pi4.yaml
+```
+
+Mean Sim(3) ATE (m) over full sequences, one run per sequence (seed 42), monocular RGB without intrinsics:
+
+| Configuration | KITTI 00–10 | KITTI-360 (9 drives) | nuPlan val (12 logs) |
+| --- | --- | --- | --- |
+| π⁴, no scale prior | 18.53 | 62.49 | 34.45 |
+| π⁴, `configs/pi4.yaml` | 16.22 | 32.20 | 16.25 |
+| π³, default configuration | 10.46 | 15.48 | — |
+
+The prior weight was chosen on separate nuPlan logs; weights from 0.1 to 1 give results within 5% of each
+other. KITTI-360 uses the longest run of GT-posed frames of each drive (rectified camera 0). The π³ default
+remains the better choice on KITTI and KITTI-360; π⁴ is weakest on highway sequences such as KITTI 01.
+
+</details>
+
 ## 3. Dataset Preparation (Optional)
 
 Official downloads · [KITTI Odometry](https://www.cvlibs.net/datasets/kitti/eval_odometry.php) · [Oxford Spires](https://huggingface.co/datasets/ori-drs/oxford_spires_dataset) · [VBR](https://github.com/rvp-group/vbr-devkit#download-sequences) · [7-Scenes](https://www.microsoft.com/en-us/research/project/rgb-d-dataset-7-scenes/) · [NeuralRGBD](https://kaldir.vc.in.tum.de/neural_rgbd/neural_rgbd_data.zip)

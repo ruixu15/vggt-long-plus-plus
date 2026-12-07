@@ -85,8 +85,13 @@ class ScaleFactorGraph:
         max_iterations: int = 20,
         convergence_tolerance: float = 1.0e-9,
         linear_solver: str = "normal_equations",
+        metric_prior_weight: float = 0.0,
     ):
         self.huber_delta = float(huber_delta)
+        # Weight of a unary prior x = 0 on every free node, i.e. keep each window's
+        # raw scale. Useful when the backbone predicts metric scale per window (π⁴);
+        # 0 disables it and reproduces the original solver.
+        self.metric_prior_weight = float(metric_prior_weight)
         self.max_iterations = int(max_iterations)
         self.convergence_tolerance = float(convergence_tolerance)
         self.linear_solver = linear_solver
@@ -230,9 +235,31 @@ class ScaleFactorGraph:
             ],
             dtype=np.float64,
         )
+        prior = self.metric_prior_weight
+        if prior > 0 and variable_keys:
+            from scipy.sparse import identity, vstack
+
+            incidence = vstack(
+                [incidence, identity(len(variable_keys), format="csr")]
+            ).tocsr()
+            measurements = np.concatenate([measurements, np.zeros(len(variable_keys))])
+        n_edges = len(component_edges)
+
+        def robust_weights(res):
+            w = self.huber_delta / np.maximum(np.abs(res), self.huber_delta)
+            if prior > 0:
+                w[n_edges:] = prior
+            return w
+
+        def cost(res):
+            c = float(huber(self.huber_delta, res[:n_edges]).sum())
+            return c + (
+                0.5 * prior * float(np.sum(res[n_edges:] ** 2)) if prior > 0 else 0.0
+            )
+
         state = np.asarray([initial[key] for key in variable_keys], dtype=np.float64)
         residual = incidence @ state - measurements
-        cost_before = float(huber(self.huber_delta, residual).sum())
+        cost_before = cost(residual)
         if not variable_keys:
             return dict(fixed), ScaleOptimizationResult(
                 cost_before,
@@ -247,7 +274,7 @@ class ScaleFactorGraph:
         completed_iterations = 0
         for iteration in range(self.max_iterations):
             # Robust weights change each iteration; graph connectivity does not.
-            weights = self.huber_delta / np.maximum(np.abs(residual), self.huber_delta)
+            weights = robust_weights(residual)
             if self.linear_solver == "normal_equations":
                 normal = transpose @ incidence.multiply(weights[:, None])
                 updated = np.asarray(
@@ -280,7 +307,7 @@ class ScaleFactorGraph:
         values.update(zip(variable_keys, map(float, state), strict=True))
         return values, ScaleOptimizationResult(
             cost_before,
-            float(huber(self.huber_delta, residual).sum()),
+            cost(residual),
             completed_iterations,
             converged,
             local_count,

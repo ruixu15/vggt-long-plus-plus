@@ -49,6 +49,7 @@ def reconstruct(dataset, config, output):
         fit["max_iterations"],
         fit["convergence_tolerance"],
         linear_solver=fit["linear_solver"],
+        metric_prior_weight=fit.get("metric_prior_weight", 0.0),
     )
     alignment = GeometryAlignment(windows, owners, config)
     observations = index_window_observations(len(dataset), windows)
@@ -65,7 +66,15 @@ def reconstruct(dataset, config, output):
         image_features=image_features,
         depth_graph=depth_graph,
     )
-    model = Pi3Adapter(config, dataset)
+    backbone = str(config["model"].get("backbone", "pi3")).lower()
+    if backbone == "pi3":
+        model = Pi3Adapter(config, dataset)
+    elif backbone == "pi4":
+        from vggt_long_plus_plus.reconstruction.pi4_adapter import Pi4Adapter
+
+        model = Pi4Adapter(config, dataset)
+    else:
+        raise ValueError(f"Unknown model.backbone: {backbone}")
     artifacts = RunArtifacts(
         config, dataset, store, output, np.random.default_rng(seed)
     )

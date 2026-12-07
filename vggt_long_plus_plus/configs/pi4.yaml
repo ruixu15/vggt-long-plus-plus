@@ -1,0 +1,13 @@
+# Optional π⁴ backbone; see the README for installation and weights.
+# π⁴ predicts metric scale per chunk. The scale prior keeps it instead of re-estimating
+# every chunk's scale from overlapping frames, which accumulates drift on long sequences.
+model:
+  backbone: pi4
+  weights: weights/Pi4/model.safetensors
+online_adaptation:
+  enabled: false
+keyframe_chunk:
+  input_width: 512
+alignment:
+  scale:
+    metric_prior_weight: 0.333
