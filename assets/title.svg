@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="848" height="68" viewBox="0 0 848 68">
+  <title>VGGT-Long++: Optimize Scale, Align Geometry, and Adapt Online for Globally Consistent Long-Sequence 3D Reconstruction.</title>
+  <style>
+    text { fill: #1f2328; }
+    @media (prefers-color-scheme: dark) { text { fill: #f0f6fc; } }
+  </style>
+  <text text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="26" font-weight="600">
+    <tspan x="424" y="26">VGGT-Long++: Optimize Scale, Align Geometry, and Adapt Online</tspan>
+    <tspan x="424" y="60">for Globally Consistent Long-Sequence 3D Reconstruction.</tspan>
+  </text>
+</svg>

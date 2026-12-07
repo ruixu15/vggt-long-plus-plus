@@ -1,10 +1,21 @@
-# VGGT-Long++: Optimize Scale, Align Geometry, and Adapt Online for Globally Consistent Long-Sequence 3D Reconstruction.
+<h1 align="center">
+  <picture>
+    <source media="(max-width: 640px)" srcset="assets/title-mobile.svg">
+    <img src="assets/title.svg" alt="VGGT-Long++: Optimize Scale, Align Geometry, and Adapt Online for Globally Consistent Long-Sequence 3D Reconstruction.">
+  </picture>
+</h1>
 
-**Related repo:** [VGGT-Long](https://github.com/DengKaiCQ/VGGT-Long) · [Pi-Long](https://github.com/DengKaiCQ/Pi-Long)
+<p align="center"><strong>Related repositories</strong> · <a href="https://github.com/DengKaiCQ/VGGT-Long">VGGT-Long</a> · <a href="https://github.com/DengKaiCQ/Pi-Long">Pi-Long</a></p>
 
-This repository contains the source code for our work.
+<p align="center">This repository contains the source code for <strong>VGGT-Long++</strong>.</p>
 
-**[VGGT-Long++: Optimize Scale, Align Geometry, and Adapt Online for Globally Consistent Long-Sequence 3D Reconstruction](https://ruixu15.github.io/vggt-long-plus-plus/)**
+<p align="center">
+  <a href="https://arxiv.org/abs/2611.41137">Paper</a> &nbsp;·&nbsp;
+  <a href="https://ruixu15.github.io/vggt-long-plus-plus/">Project page</a> &nbsp;·&nbsp;
+  <a href="#2-quick-start">Quick start</a> &nbsp;·&nbsp;
+  <a href="#4-evaluation">Evaluation</a> &nbsp;·&nbsp;
+  <a href="#reconstruction-gallery">Gallery</a>
+</p>
 
 **Abstract.** Extending feed-forward foundation models to long-sequence 3D reconstruction typically relies on registering adjacent overlapping chunks reconstructed independently. However, the same images may yield inconsistent geometric predictions across chunks, causing drift and degrading global reconstruction quality during sequential registration. VGGT-Long mitigates this issue through loop constraints and global Sim(3) optimization. Yet adjacent registration constraints still rely on local overlaps, while joint Sim(3) optimization may allow scale and pose errors to compensate for one another. A single similarity transformation also cannot fully resolve geometric discrepancies between chunks. Motivated by these observations, we propose **VGGT-Long++**, which extends this framework toward globally consistent long-sequence 3D reconstruction. Specifically, scale-wise graph optimization exploits long-range scale constraints from jointly reconstructed keyframe chunks to refine the registration chain of local chunks. Depth and affine alignment corrects residual geometric discrepancies across registered chunks through layer-wise depth adjustments and chunk-wise affine transformations. Camera-guided online adaptation further combines consistency and epipolar supervision to progressively improve the accuracy and cross-chunk consistency of subsequent predictions. Without additional offline training, VGGT-Long++ achieves state-of-the-art trajectory accuracy using uncalibrated monocular RGB, with average ATE RMSEs of 10.55, 1.41, and 3.59 m on KITTI, Oxford Spires, and VBR, respectively. Further evaluations demonstrate improved dense reconstruction quality and efficient streaming execution.
 
@@ -154,9 +165,17 @@ vggt-long-plus-plus eval dense 7scenes --sequence heads_seq-01 \
 
 ## Reconstruction Gallery
 
-<p align="center"><a href="assets/reconstructions.jpg"><img src="assets/reconstructions.jpg" width="720" alt="Full reconstructions of Colosseo-0, Oxford Bodleian-02 and KITTI 02, with a close-up of the Oxford street corner"></a></p>
+<p align="center">
+  <a href="https://cdn.jsdelivr.net/gh/ruixu15/vggt-long-plus-plus@main/media/Campus-Outdoors.mp4"><img src="assets/campus/outdoors-poster.webp" width="240" alt="Play Campus Outdoors"></a>
+  <a href="https://cdn.jsdelivr.net/gh/ruixu15/vggt-long-plus-plus@main/media/Campus-Atrium.mp4"><img src="assets/campus/atrium-poster.webp" width="240" alt="Play Campus Atrium"></a>
+  <a href="https://cdn.jsdelivr.net/gh/ruixu15/vggt-long-plus-plus@main/media/Campus-at-Night.mp4"><img src="assets/campus/night-poster.webp" width="240" alt="Play Campus at Night"></a>
+</p>
 
-<p align="center"><em>VBR Colosseo-0 (top), Oxford Spires Bodleian-02 (left), and KITTI 02 (right).</em></p>
+<p align="center"><em>Reconstruction excerpts from our recordings at Nanjing University.</em></p>
+
+<p align="center"><a href="assets/reconstructions.jpg"><img src="assets/reconstructions.jpg" width="720" alt="Colosseo-0 at the top, Bodleian-02 and a street-corner detail at lower left, and KITTI 02 at lower right"></a></p>
+
+<p align="center"><em>Full reconstructions of Colosseo-0 (VBR, top), Bodleian-02 (Oxford Spires, lower left), and KITTI 02 (lower right).</em></p>
 
 ## Acknowledgements
 
