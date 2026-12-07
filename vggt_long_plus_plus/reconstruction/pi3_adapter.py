@@ -41,9 +41,6 @@ class Pi3Adapter:
 
         self.image_provider = image_provider
         self.device = torch.device(config["system"].get("device", "cuda"))
-        self.activation_checkpoint = bool(
-            config.get("online_adaptation", {}).get("activation_checkpoint", False)
-        )
         self.head_checkpoint = bool(
             config.get("online_adaptation", {}).get("head_checkpoint", False)
         )
@@ -333,12 +330,6 @@ class Pi3Adapter:
         batched = images if images.ndim == 5 else images.unsqueeze(0)
         if started is None:
             started = start_inference_timer(self.device)
-        image_options = {
-            "image_features": image_features,
-            "return_world_points": False,
-        }
-        if head_gradient_indices is not None:
-            image_options["head_gradient_indices"] = head_gradient_indices
         with (
             torch.inference_mode(mode=not enable_grad),
             torch.autocast(
@@ -347,22 +338,13 @@ class Pi3Adapter:
                 enabled=self.device.type == "cuda",
             ),
         ):
-            if enable_grad and self.activation_checkpoint:
-                from torch.utils.checkpoint import checkpoint
-
-                prediction = checkpoint(
-                    self.model,
-                    batched,
-                    use_reentrant=False,
-                    ttu_grad_pruning=True,
-                    **image_options,
-                )
-            else:
-                prediction = self.model(
-                    batched,
-                    ttu_grad_pruning=enable_grad,
-                    **image_options,
-                )
+            prediction = self.model(
+                batched,
+                image_features=image_features,
+                head_gradient_indices=head_gradient_indices,
+                ttu_grad_pruning=enable_grad,
+                return_world_points=False,
+            )
             # One per-image fit serves publication and differentiable residuals.
             with torch.autocast(device_type=self.device.type, enabled=False):
                 rays = torch.nn.functional.normalize(

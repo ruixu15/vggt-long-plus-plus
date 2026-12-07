@@ -8,7 +8,11 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
+from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
+    checkpoint_wrapper,
+)
 from torch.nn import functional
+from torch.utils.checkpoint import checkpoint
 
 
 class LoRALinear(nn.Module):
@@ -97,19 +101,27 @@ class LoRAState:
         )
 
 
+def _checkpoint_decoder_block(block, *args, **kwargs):
+    if torch.is_grad_enabled():
+        return checkpoint(block, *args, use_reentrant=False, **kwargs)
+    return block(*args, **kwargs)
+
+
 def install_pi3_lora(
     model,
     config: dict,
     *,
     seed: int,
+    checkpoint_decoder: bool = False,
 ):
     model.requires_grad_(False)
     generator = torch.Generator(device=next(model.parameters()).device).manual_seed(
         seed
     )
     layers = []
-    for block in sorted(config["global_blocks"]):
-        layer = model.decoder[2 * block - 1]
+    indices = sorted(2 * block - 1 for block in config["global_blocks"])
+    for index in indices:
+        layer = model.decoder[index]
         wrapped = LoRALinear(
             layer.attn.qkv,
             config,
@@ -118,6 +130,12 @@ def install_pi3_lora(
         wrapped.train(model.training)
         layer.attn.qkv = wrapped
         layers.append(wrapped)
+    if checkpoint_decoder and indices:
+        for index in range(indices[0], len(model.decoder)):
+            block = model.decoder[index]
+            model.decoder[index] = checkpoint_wrapper(
+                block, checkpoint_fn=_checkpoint_decoder_block
+            ).train(block.training)
     return layers
 
 

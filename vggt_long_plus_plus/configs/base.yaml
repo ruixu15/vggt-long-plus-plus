@@ -58,7 +58,7 @@ image_matching:
   confidence_threshold_ratio: 0.75
 online_adaptation:
   enabled: true
-  activation_checkpoint: false
+  activation_checkpoint: false  # Recompute decoder blocks during backpropagation to save GPU memory.
   head_checkpoint: true
   lora:
     global_blocks:

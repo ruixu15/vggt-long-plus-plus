@@ -25,11 +25,15 @@ class CameraGuidedAdaptation:
                 **config.get("image_matching", {})
             )
             self.image_matcher = ImageMatcher(adapter.device, image_features)
+        checkpoint = self.config.get("activation_checkpoint", False)
+        if checkpoint not in (False, True, "decoder"):
+            raise ValueError("activation_checkpoint must be true or false")
         optimizer = self.config["optimizer"]
         layers = install_pi3_lora(
             adapter.model,
             self.config["lora"],
             seed=int(config["system"]["seed"]),
+            checkpoint_decoder=bool(checkpoint),
         )
         self.lora_state = LoRAState(tuple(layers))
         self.optimizer = AdamW(
