@@ -1,0 +1,8 @@
+model:
+  backbone: pi4
+  weights: weights/Pi4/model.safetensors
+alignment:
+  scale:
+    prior_weight: 0.3333333333333333
+online_adaptation:
+  enabled: false

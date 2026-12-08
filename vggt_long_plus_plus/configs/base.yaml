@@ -3,6 +3,7 @@ system:
   seed: 42
   device: cuda
 model:
+  backbone: pi3
   weights: weights/Pi3/model.safetensors
   image_width: 504
   frame_order_mode: random_shuffle
@@ -32,6 +33,7 @@ loop_chunk:
 alignment:
   confidence_threshold_ratio: 0.1
   scale:
+    prior_weight: 0.0
     linear_solver: normal_equations
     local_local:
       enabled: true

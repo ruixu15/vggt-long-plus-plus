@@ -1,0 +1,9 @@
+--find-links https://download.pytorch.org/whl/cu126/torch/
+torch==2.12.1+cu126
+pi4 @ git+https://github.com/yyfz/Pi4.git@b9f771f02c5d643523773a95c733e7ea2ba6c171
+PyYAML>=6
+Pillow>=10
+opencv-python-headless==4.10.0.84
+faiss-cpu>=1.8
+tqdm>=4.66
+-e .

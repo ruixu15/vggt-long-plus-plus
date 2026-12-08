@@ -1,4 +1,6 @@
 include requirements.txt
 include requirements/evaluation.txt
+include requirements/pi4.txt
+include docs/pi4/README.md
 include scripts/download_weights.sh
 include assets/pipeline.png assets/reconstructions.jpg

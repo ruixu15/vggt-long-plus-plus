@@ -25,7 +25,11 @@ def merge(base, overrides):
 
 
 def load_config(profile="base", overrides=None):
-    path = CONFIG_DIR / f"{profile}.yaml"
+    path = (
+        CONFIG_DIR / "base.yaml"
+        if profile == "base"
+        else CONFIG_DIR / "benchmarks" / f"{profile}.yaml"
+    )
     config = read_yaml(path)
     return merge(config, read_yaml(Path(overrides))) if overrides else config
 

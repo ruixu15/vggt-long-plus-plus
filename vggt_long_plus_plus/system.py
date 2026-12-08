@@ -22,11 +22,16 @@ from vggt_long_plus_plus.pipeline.streaming_mapper import StreamingMapper
 from vggt_long_plus_plus.reconstruction.image_matching import SiftFeatureCache
 from vggt_long_plus_plus.reconstruction.numerics import configure_numerics
 from vggt_long_plus_plus.reconstruction.pi3_adapter import Pi3Adapter
+from vggt_long_plus_plus.reconstruction.pi4_adapter import Pi4Adapter
 from vggt_long_plus_plus.storage.predictions import PredictionStore
 
 
 def reconstruct(dataset, config, output):
     """Reconstruct an ordered RGB sequence in a new output directory."""
+    backbone = config["model"].get("backbone", "pi3")
+    adapter = {"pi3": Pi3Adapter, "pi4": Pi4Adapter}.get(backbone)
+    if adapter is None:
+        raise ValueError(f"Unknown reconstruction backbone {backbone!r}")
     configure_numerics()
     seed = config["system"]["seed"]
     random.seed(seed)
@@ -49,6 +54,7 @@ def reconstruct(dataset, config, output):
         fit["max_iterations"],
         fit["convergence_tolerance"],
         linear_solver=fit["linear_solver"],
+        prior_weight=fit.get("prior_weight", 0.0),
     )
     alignment = GeometryAlignment(windows, owners, config)
     observations = index_window_observations(len(dataset), windows)
@@ -65,7 +71,7 @@ def reconstruct(dataset, config, output):
         image_features=image_features,
         depth_graph=depth_graph,
     )
-    model = Pi3Adapter(config, dataset)
+    model = adapter(config, dataset)
     artifacts = RunArtifacts(
         config, dataset, store, output, np.random.default_rng(seed)
     )

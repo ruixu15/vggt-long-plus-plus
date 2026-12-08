@@ -1,4 +1,4 @@
-extends: base.yaml
+extends: ../base.yaml
 model:
   image_width: 518
 dataset:

@@ -26,6 +26,10 @@
 - `[30 Nov 2026]` The paper and code are now publicly available.
 - `[24 Nov 2026]` Released the reconstruction and evaluation code.
 
+### Updates
+
+- `[08 Dec 2026]` Added optional π⁴ support for reconstruction. [π⁴ setup and usage](docs/pi4/README.md)
+
 ## 1. Environment Setup
 
 ### Installation

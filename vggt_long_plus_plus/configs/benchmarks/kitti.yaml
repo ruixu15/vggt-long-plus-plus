@@ -1,4 +1,4 @@
-extends: base.yaml
+extends: ../base.yaml
 dataset:
   root: dataset/kitti/dataset
   sequences:

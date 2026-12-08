@@ -19,6 +19,7 @@ class PreparedInference:
 def resize_image_batch(images, target_width: int, patch_size: int = 14):
     """Resize the already-preprocessed crop to a patch-aligned image grid."""
     height, width = images.shape[-2:]
+    target_width = max(patch_size, round(target_width / patch_size) * patch_size)
     target_height = max(
         patch_size, round(height * target_width / width / patch_size) * patch_size
     )

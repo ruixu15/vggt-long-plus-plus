@@ -1,59 +1,24 @@
 from __future__ import annotations
 
-import math
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
-from PIL import Image
-
-from vggt_long_plus_plus.geometry.sim3 import Sim3
-
-from .inference import (
-    PreparedInference,
-    by_frame,
-    finish_inference_timer,
-    prepare_inference,
-    restore_tensor,
-    start_inference_timer,
-)
-from .output import PinholePointMap, ReconstructionOutput
-
-_PI3_AUTO_PIXEL_LIMIT = 255_000
+from .chunk_adapter import ChunkAdapter, NetworkOutput, intrinsics_from_points
+from .inference import PreparedInference, finish_inference_timer, start_inference_timer
 
 
-@dataclass(frozen=True)
-class _Pi3NetworkOutput:
-    prediction: dict
-    wall_time_sec: float
-
-
-class Pi3Adapter:
+class Pi3Adapter(ChunkAdapter):
     """Pi3 joint reconstruction with frozen weights and sequence LoRA."""
 
-    def __init__(
-        self,
-        config: dict,
-        image_provider,
-    ) -> None:
-        import torch
+    patch_size = 14
 
-        self.image_provider = image_provider
-        self.device = torch.device(config["system"].get("device", "cuda"))
+    def __init__(self, config: dict, image_provider) -> None:
+        from .frame_encoding_cache import FrameEncodingCache
+
+        super().__init__(config, image_provider)
         self.head_checkpoint = bool(
             config.get("online_adaptation", {}).get("head_checkpoint", False)
         )
-
-        model_cfg = config["model"]
-        self.image_width = int(model_cfg.get("image_width", 504))
-        self.frame_order_mode = str(
-            model_cfg.get("frame_order_mode", "random_shuffle")
-        ).lower()
-        self._frame_order_seed = int(config["system"].get("seed", 0))
-        self._load_model(Path(model_cfg["weights"]))
-        from .frame_encoding_cache import FrameEncodingCache
-
+        self._load_model(Path(config["model"]["weights"]))
         self.frame_encoding_cache = FrameEncodingCache()
 
     def _load_model(self, weights: Path) -> None:
@@ -100,89 +65,6 @@ class Pi3Adapter:
         self.model.to(self.device)
         cache_frozen_linears(self.model, self._network_dtype(), masters=masters)
 
-    def _target_size(self, width: int, height: int) -> tuple[int, int]:
-        if self.image_width == -1:
-            scale = math.sqrt(_PI3_AUTO_PIXEL_LIMIT / (width * height))
-            scaled_width, scaled_height = width * scale, height * scale
-        else:
-            scaled_width = self.image_width
-            scaled_height = height * self.image_width / width
-        patch_width = max(1, round(scaled_width / 14))
-        patch_height = max(1, round(scaled_height / 14))
-        while patch_width * patch_height * 14 * 14 > _PI3_AUTO_PIXEL_LIMIT:
-            if patch_width > 1 and (
-                patch_height == 1
-                or patch_width / patch_height > scaled_width / scaled_height
-            ):
-                patch_width -= 1
-            elif patch_height > 1:
-                patch_height -= 1
-        return patch_width * 14, patch_height * 14
-
-    def _load_images(self, paths: list[str]):
-        import torch
-
-        with Image.open(paths[0]) as first:
-            target_size = self._target_size(*first.size)
-
-        def load_image(path):
-            with Image.open(path) as source:
-                image = source.convert("RGB").resize(
-                    target_size, Image.Resampling.LANCZOS
-                )
-                return np.asarray(image, dtype=np.float32) / 255.0
-
-        with ThreadPoolExecutor(
-            max_workers=4, thread_name_prefix="model-images"
-        ) as reader:
-            arrays = list(reader.map(load_image, paths))
-        tensor = torch.from_numpy(np.stack(arrays)).permute(0, 3, 1, 2)
-        return tensor
-
-    def prepare_input(
-        self,
-        frame_ids: list[int],
-        images,
-        anchor_frame_id: int,
-    ) -> PreparedInference:
-        return prepare_inference(
-            self.image_provider,
-            frame_ids,
-            images,
-            anchor_frame_id,
-            self._load_images,
-            self.device,
-            frame_order_mode=self.frame_order_mode,
-            # Seed each window's permutation from its identity and the run seed.
-            rng=np.random.default_rng(
-                np.random.SeedSequence(
-                    [self._frame_order_seed, len(frame_ids), *frame_ids]
-                )
-            ),
-        )
-
-    def forward_prepared(
-        self,
-        prepared: PreparedInference,
-    ) -> ReconstructionOutput:
-        """Independent inference for keyframe and loop chunks."""
-        import torch
-
-        tensor = prepared.images.to(
-            self.device, non_blocking=prepared.images.is_pinned()
-        )
-        network = self._run_network(tensor)
-        with torch.no_grad():
-            output = self._build_output(
-                list(prepared.frame_ids),
-                prepared.anchor_frame_id,
-                list(prepared.inverse),
-                tensor,
-                network,
-            )
-        del network, tensor
-        return output
-
     def forward_pair_prepared_for_update(
         self,
         prepared_a: PreparedInference,
@@ -216,13 +98,7 @@ class Pi3Adapter:
         )
 
         with torch.no_grad():
-            output_a = self._build_output(
-                list(prepared_a.frame_ids),
-                prepared_a.anchor_frame_id,
-                list(prepared_a.inverse),
-                images_a,
-                network_a,
-            )
+            output_a = self._build_output(prepared_a, network_a)
 
         network_b = self._run_local_network(
             prepared_b,
@@ -231,13 +107,7 @@ class Pi3Adapter:
             **gradient_options(prepared_b),
         )
         with torch.no_grad():
-            output_b = self._build_output(
-                list(prepared_b.frame_ids),
-                prepared_b.anchor_frame_id,
-                list(prepared_b.inverse),
-                images_b,
-                network_b,
-            )
+            output_b = self._build_output(prepared_b, network_b)
 
         prediction_a = self._restore_update_prediction(
             network_a.prediction, prepared_a.inverse
@@ -324,7 +194,7 @@ class Pi3Adapter:
         image_features=None,
         started=None,
         head_gradient_indices=None,
-    ) -> _Pi3NetworkOutput:
+    ) -> NetworkOutput:
         import torch
 
         batched = images if images.ndim == 5 else images.unsqueeze(0)
@@ -345,24 +215,15 @@ class Pi3Adapter:
                 ttu_grad_pruning=enable_grad,
                 return_world_points=False,
             )
-            # One per-image fit serves publication and differentiable residuals.
             with torch.autocast(device_type=self.device.type, enabled=False):
-                rays = torch.nn.functional.normalize(
-                    prediction["local_points"].float(), dim=-1
+                prediction["intrinsics"] = intrinsics_from_points(
+                    prediction["local_points"]
                 )
-                from vggt_long_plus_plus.models.pi3.utils.geometry import (
-                    recover_intrinsic_from_rays_d,
-                )
-
-                prediction["intrinsics"] = recover_intrinsic_from_rays_d(
-                    rays,
-                    force_center_principal_point=False,
-                ).float()
         wall_time = finish_inference_timer(self.device, started)
         prediction["point_confidence"] = (
             prediction.pop("conf").detach()[..., 0].float().sigmoid()
         )
-        return _Pi3NetworkOutput(prediction, wall_time)
+        return NetworkOutput(prediction, wall_time)
 
     def _network_dtype(self):
         import torch
@@ -371,52 +232,3 @@ class Pi3Adapter:
             return torch.float32
         major, _ = torch.cuda.get_device_capability(self.device)
         return torch.bfloat16 if major >= 8 else torch.float16
-
-    def _build_output(
-        self,
-        frame_ids: list[int],
-        anchor_frame_id: int,
-        inverse: list[int],
-        images,
-        network: _Pi3NetworkOutput,
-    ) -> ReconstructionOutput:
-        prediction = network.prediction
-        local_points = prediction["local_points"].float()
-        poses = prediction["camera_poses"].float()
-        confidence = prediction["point_confidence"]
-        intrinsics = prediction["intrinsics"]
-        pose_list = restore_tensor(poses[0], inverse)
-        intrinsic_list = np.asarray(restore_tensor(intrinsics[0], inverse))
-        depth_list = restore_tensor(local_points[0, ..., 2], inverse)
-        confidence_list = restore_tensor(confidence[0], inverse)
-        local_poses = {
-            frame_id: Sim3.from_matrix(pose).matrix
-            for frame_id, pose in zip(frame_ids, pose_list, strict=True)
-        }
-
-        intrinsics_by_frame = by_frame(frame_ids, intrinsic_list)
-        depth_by_frame = by_frame(frame_ids, depth_list)
-        confidence_by_frame = by_frame(frame_ids, confidence_list)
-        point_map = PinholePointMap(depth_by_frame, intrinsics_by_frame, local_poses)
-        return ReconstructionOutput(
-            frame_ids=frame_ids,
-            anchor_frame_id=anchor_frame_id,
-            local_poses=local_poses,
-            intrinsics=intrinsics_by_frame,
-            depth=depth_by_frame,
-            depth_confidence=confidence_by_frame,
-            point_map=point_map,
-            point_confidence=confidence_by_frame,
-            wall_time_sec=network.wall_time_sec,
-            image_size=(int(images.shape[-2]), int(images.shape[-1])),
-        )
-
-    def forward(
-        self,
-        frame_ids: list[int],
-        images,
-        anchor_frame_id: int,
-    ) -> ReconstructionOutput:
-        return self.forward_prepared(
-            self.prepare_input(frame_ids, images, anchor_frame_id),
-        )

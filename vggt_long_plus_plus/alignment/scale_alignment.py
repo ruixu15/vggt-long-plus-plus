@@ -116,7 +116,10 @@ class ScaleGraphAlignment:
         input_width = self.config.get("keyframe_chunk", {}).get("input_width")
         if input_width is not None:
             prepared = replace(
-                prepared, images=resize_image_batch(prepared.images, input_width)
+                prepared,
+                images=resize_image_batch(
+                    prepared.images, input_width, adapter.patch_size
+                ),
             )
         use_adapted_weights = bool(
             self.config.get("keyframe_chunk", {}).get("use_adapted_weights", True)

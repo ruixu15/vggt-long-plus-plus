@@ -85,11 +85,15 @@ class ScaleFactorGraph:
         max_iterations: int = 20,
         convergence_tolerance: float = 1.0e-9,
         linear_solver: str = "normal_equations",
+        prior_weight: float = 0.0,
     ):
         self.huber_delta = float(huber_delta)
         self.max_iterations = int(max_iterations)
         self.convergence_tolerance = float(convergence_tolerance)
         self.linear_solver = linear_solver
+        self.prior_weight = float(prior_weight)
+        if not 0 <= self.prior_weight < np.inf:
+            raise ValueError("Scale prior weight must be finite and nonnegative")
         self.local_scales: dict[int, float] = {}
         self.keyframe_scales: dict[int, float] = {}
         self.edges: list[ScaleEdge] = []
@@ -193,6 +197,10 @@ class ScaleFactorGraph:
             self._set_value(key, value)
         return result
 
+    def _cost(self, residual, state) -> float:
+        edge_cost = huber(self.huber_delta, residual).sum()
+        return float(edge_cost + 0.5 * self.prior_weight * (state @ state))
+
     def _solve(self, initial, fixed, edges):
         component = self._connected_nodes(edges, fixed)
         local_count = sum(key[0] == "local" for key in component)
@@ -232,7 +240,7 @@ class ScaleFactorGraph:
         )
         state = np.asarray([initial[key] for key in variable_keys], dtype=np.float64)
         residual = incidence @ state - measurements
-        cost_before = float(huber(self.huber_delta, residual).sum())
+        cost_before = self._cost(residual, state)
         if not variable_keys:
             return dict(fixed), ScaleOptimizationResult(
                 cost_before,
@@ -250,6 +258,8 @@ class ScaleFactorGraph:
             weights = self.huber_delta / np.maximum(np.abs(residual), self.huber_delta)
             if self.linear_solver == "normal_equations":
                 normal = transpose @ incidence.multiply(weights[:, None])
+                if self.prior_weight:
+                    normal.setdiag(normal.diagonal() + self.prior_weight)
                 updated = np.asarray(
                     spsolve(normal.tocsc(), transpose @ (weights * measurements))
                 )
@@ -260,6 +270,7 @@ class ScaleFactorGraph:
                     lsmr(
                         system,
                         scales * measurements,
+                        damp=np.sqrt(self.prior_weight),
                         atol=1.0e-12,
                         btol=1.0e-12,
                         maxiter=max(100, 2 * len(variable_keys)),
@@ -280,7 +291,7 @@ class ScaleFactorGraph:
         values.update(zip(variable_keys, map(float, state), strict=True))
         return values, ScaleOptimizationResult(
             cost_before,
-            float(huber(self.huber_delta, residual).sum()),
+            self._cost(residual, state),
             completed_iterations,
             converged,
             local_count,

@@ -29,7 +29,7 @@ include = ["vggt_long_plus_plus*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-vggt_long_plus_plus = ["configs/*.yaml"]
+vggt_long_plus_plus = ["configs/*.yaml", "configs/benchmarks/*.yaml", "configs/models/*.yaml"]
 "vggt_long_plus_plus.evaluation.oxford_map" = ["kernels.cu", "README.md"]
 
 [tool.ruff]
