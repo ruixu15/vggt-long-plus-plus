@@ -39,6 +39,8 @@ The π⁴ config sets `alignment.scale.prior_weight` to 1/3. Use the same config
 
 The last column reports the mean excluding sequence 01. The last three rows are VGGT-Long++ variants. Reference results are from Table 1 of [the paper](https://arxiv.org/abs/2611.41137).
 
+Additional per-sequence ATE RMSE results for π³ and π⁴ on KITTI Odometry, KITTI-360, and nuPlan are available in [PR #1](https://github.com/ruixu15/vggt-long-plus-plus/pull/1#issuecomment-7543838849).
+
 ## Acknowledgements
 
-We thank Zhijian Qiao for the initial π⁴ integration and scale prior in [PR #1](https://github.com/ruixu15/vggt-long-plus-plus/pull/1).
+We thank Zhijian Qiao for the initial π⁴ integration and metric-scale prior in [PR #1](https://github.com/ruixu15/vggt-long-plus-plus/pull/1).

@@ -28,7 +28,7 @@
 
 ### Updates
 
-- `[08 Dec 2026]` Added optional π⁴ support for reconstruction. [π⁴ setup and usage](docs/pi4/README.md)
+- `[08 Dec 2026]` Added optional π⁴ support, achieving the lowest mean ATE RMSE among compared methods on KITTI Odometry (**6.45 m**, excluding sequence 01). [Setup and results](docs/pi4/README.md)
 
 ## 1. Environment Setup
 
@@ -86,6 +86,8 @@ outputs/my-sequence/
 ### Configuration
 
 Use `--config path/to/config.yaml` to override the [default settings](vggt_long_plus_plus/configs/base.yaml).
+
+Set `online_adaptation.activation_checkpoint` to `true` to save GPU memory (**7.31 GiB peak at 28.11 FPS** on KITTI Odometry).
 
 <details>
 <summary>Reconstruct a video with FFmpeg</summary>
