@@ -6,11 +6,20 @@ build-backend = "setuptools.build_meta"
 name = "vggt-long-plus-plus"
 version = "0.1.0"
 description = "Streaming 3D reconstruction of long monocular sequences"
+keywords = [
+    "VGGT-Long++", "VGGT Long Plus Plus", "3D reconstruction",
+    "monocular video", "camera pose estimation", "online adaptation",
+]
 readme = "README.md"
 license = "LicenseRef-VGGT"
 license-files = ["LICENSE.txt", "licenses/*.txt", "licenses/README.md"]
 requires-python = ">=3.10"
 dynamic = ["dependencies", "optional-dependencies"]
+
+[project.urls]
+Homepage = "https://ruixu15.github.io/vggt-long-plus-plus/"
+Paper = "https://arxiv.org/abs/2611.41137"
+Repository = "https://github.com/ruixu15/vggt-long-plus-plus"
 
 [project.scripts]
 vggt-long-plus-plus = "vggt_long_plus_plus.__main__:main"
