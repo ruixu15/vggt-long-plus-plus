@@ -17,9 +17,6 @@ class FactorGraph:
     def add_factor(self, factor: Factor) -> None:
         self.factors.append(factor)
 
-    def has_node(self, key: NodeKey) -> bool:
-        return key[0] == "frame" and key[1] in self.frame_nodes
-
     def __getitem__(self, key: NodeKey) -> Sim3:
         return self.frame_nodes[key[1]].T_sim3
 

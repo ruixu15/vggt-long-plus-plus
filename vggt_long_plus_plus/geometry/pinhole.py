@@ -71,7 +71,3 @@ class PinholeCamera:
     def world_points(self, depth, *, flat_indices=None):
         points = camera_points(depth, self.intrinsic, flat_indices=flat_indices)
         return points @ self.rotation.T + self.translation
-
-
-def world_points(depth, intrinsic, pose, *, flat_indices=None):
-    return PinholeCamera(intrinsic, pose).world_points(depth, flat_indices=flat_indices)

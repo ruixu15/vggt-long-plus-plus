@@ -1,5 +1,3 @@
-from io import BytesIO
-
 import numpy as np
 from PIL import Image
 
@@ -7,8 +5,8 @@ from vggt_long_plus_plus.storage.point_cloud import write_ply
 
 
 class RunArtifacts:
-    def __init__(self, config, dataset, store, output, rng):
-        self.config, self.dataset, self.store = config, dataset, store
+    def __init__(self, config, frames, store, output, rng):
+        self.config, self.frames, self.store = config, frames, store
         self.output, self.rng = output, rng
         self.streaming_map = None
 
@@ -22,13 +20,7 @@ class RunArtifacts:
     def _sample_colors(self, frame_id, sample):
         if not len(sample.flat_indices):
             return np.empty((0, 3), dtype=np.uint8)
-        # Read each compressed image once instead of interleaving Pillow's
-        # incremental file reads across the image workers.
-        with open(self.dataset.frame_path(frame_id), "rb") as handle:
-            encoded = handle.read()
-        with Image.open(BytesIO(encoded)) as source:
-            image = source.convert("RGB").resize(
-                (sample.image_size[1], sample.image_size[0]),
-                Image.Resampling.BILINEAR,
-            )
-        return np.asarray(image).reshape(-1, 3)[sample.flat_indices]
+        pixels = self.frames.resize(
+            frame_id, sample.image_size[::-1], Image.Resampling.BILINEAR
+        )
+        return pixels.reshape(-1, 3)[sample.flat_indices]

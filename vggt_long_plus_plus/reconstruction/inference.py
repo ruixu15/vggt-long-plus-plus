@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 
 import numpy as np
+import torch
 
-from .anchor_permutation import anchor_permutation, permute_items
+from .frame_encoding_cache import FrameEncodingCache
 
 
 @dataclass(frozen=True)
@@ -13,7 +15,19 @@ class PreparedInference:
     frame_ids: tuple[int, ...]
     anchor_frame_id: int
     inverse: tuple[int, ...]
-    images: object
+    images: torch.Tensor
+    cache: FrameEncodingCache | None = None
+    retain_ids: tuple[int, ...] = ()
+
+    @property
+    def positions(self):
+        return dict(zip(self.frame_ids, self.inverse, strict=True))
+
+    @torch.no_grad()
+    def encode(self, images, encoder):
+        if self.cache is None:
+            return encoder(images)
+        return self.cache.encode(images, encoder, self.positions, self.retain_ids)
 
 
 def resize_image_batch(images, target_width: int, patch_size: int = 14):
@@ -36,77 +50,43 @@ def resize_image_batch(images, target_width: int, patch_size: int = 14):
     )
 
 
-def prepare_inference(
-    image_provider,
-    frame_ids: list[int],
-    images,
-    anchor_frame_id: int,
-    image_loader,
-    device,
-    *,
-    frame_order_mode: str = "anchor",
-    rng=None,
-) -> PreparedInference:
-    inverse, paths = ordered_input(
-        image_provider,
-        frame_ids,
-        images,
-        anchor_frame_id,
-        frame_order_mode=frame_order_mode,
-        rng=rng,
-    )
-    tensor = image_loader(paths)
-    if device.type == "cuda" and not tensor.is_pinned():
-        tensor = tensor.pin_memory()
-    return PreparedInference(tuple(frame_ids), anchor_frame_id, tuple(inverse), tensor)
+def patch_grid(width, height, image_width, patch_size, pixel_limit=255_000):
+    if image_width == -1:
+        scale = math.sqrt(pixel_limit / (width * height))
+        scaled_width, scaled_height = width * scale, height * scale
+    else:
+        scaled_width, scaled_height = image_width, height * image_width / width
+    w = max(1, round(scaled_width / patch_size))
+    h = max(1, round(scaled_height / patch_size))
+    while w * h * patch_size**2 > pixel_limit:
+        if w > 1 and (h == 1 or w / h > scaled_width / scaled_height):
+            w -= 1
+        else:
+            h -= 1
+    return w * patch_size, h * patch_size
 
 
-def ordered_input(
-    image_provider,
-    frame_ids: list[int],
-    images,
-    anchor_frame_id: int,
-    *,
-    frame_order_mode: str = "anchor",
-    rng=None,
-):
-    frame_order_mode = str(frame_order_mode).lower()
-    if frame_order_mode == "anchor":
-        permutation, inverse = anchor_permutation(frame_ids, anchor_frame_id)
-    elif frame_order_mode == "random_shuffle":
-        generator = np.random.default_rng() if rng is None else rng
-        permutation = generator.permutation(len(frame_ids)).tolist()
-        inverse = [0] * len(frame_ids)
-        for shuffled_index, original_index in enumerate(permutation):
-            inverse[original_index] = shuffled_index
+def input_order(frame_ids, anchor, mode, seed):
+    if mode == "anchor":
+        index = frame_ids.index(anchor)
+        order = [index, *range(index), *range(index + 1, len(frame_ids))]
+    elif mode == "random_shuffle":
+        rng = np.random.default_rng(
+            np.random.SeedSequence([seed, len(frame_ids), *frame_ids])
+        )
+        order = rng.permutation(len(frame_ids)).tolist()
     else:
         raise ValueError("frame_order_mode must be 'anchor' or 'random_shuffle'")
-    paths = image_provider.image_paths_for(frame_ids) if images is None else images
-    return inverse, permute_items(paths, permutation)
-
-
-def restore_tensor(value, inverse: list[int], *, batched: bool = False):
-    array = value.detach().float().cpu().numpy()
-    if batched:
-        array = array[0]
-    return permute_items(array, inverse)
-
-
-def by_frame(frame_ids: list[int], values):
-    return dict(zip(frame_ids, values, strict=True))
+    return order, tuple(np.argsort(order).tolist())
 
 
 def start_inference_timer(device) -> float:
-    import torch
-
     if device.type == "cuda":
         torch.cuda.synchronize(device)
     return time.perf_counter()
 
 
 def finish_inference_timer(device, started: float) -> float:
-    import torch
-
     if device.type == "cuda":
         torch.cuda.synchronize(device)
     return time.perf_counter() - started

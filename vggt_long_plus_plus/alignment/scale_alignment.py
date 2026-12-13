@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from itertools import pairwise
 from threading import Lock
 
@@ -25,11 +25,8 @@ from vggt_long_plus_plus.graph.scale_graph import (
     ScaleFactorGraph,
     relative_scale_edge,
 )
-from vggt_long_plus_plus.reconstruction.inference import resize_image_batch
-from vggt_long_plus_plus.reconstruction.lora import (
-    LoRASnapshot,
-    inference_weight_context,
-)
+from vggt_long_plus_plus.reconstruction.frame_encoding_cache import FrameEncodingCache
+from vggt_long_plus_plus.reconstruction.lora import LoRASnapshot
 
 from .depth import (
     LocalObservations,
@@ -55,7 +52,7 @@ class KeyframeResult:
 
 
 class ScaleGraphAlignment:
-    """Infer on the backend worker; commit and optimize on the sole graph writer."""
+    """Estimate keyframe constraints and integrate them into the scale graph."""
 
     def __init__(
         self,
@@ -71,6 +68,7 @@ class ScaleGraphAlignment:
         self.config = config
         self.store = store
         self.scale_graph = scale_graph
+        self.encoding_cache = FrameEncodingCache()
         self.previous_window: (
             tuple[
                 int,
@@ -109,28 +107,18 @@ class ScaleGraphAlignment:
         observation_chunk_ids: dict[int, tuple[int, ...]],
     ) -> KeyframeResult:
         window = task.window
-        selected_frame_ids = list(window.selected_frame_ids)
+        selected_frame_ids = window.selected_frame_ids
+        settings = self.config["keyframe_chunk"]
+        overlap = settings["chunk_overlap"]
+        retained_ids = selected_frame_ids[-overlap:] if overlap else ()
         prepared = adapter.prepare_input(
-            selected_frame_ids, None, window.anchor_frame_id
+            selected_frame_ids,
+            window.anchor_frame_id,
+            input_width=settings.get("input_width"),
+            cache=self.encoding_cache,
+            retain_ids=retained_ids,
         )
-        input_width = self.config.get("keyframe_chunk", {}).get("input_width")
-        if input_width is not None:
-            prepared = replace(
-                prepared,
-                images=resize_image_batch(
-                    prepared.images, input_width, adapter.patch_size
-                ),
-            )
-        use_adapted_weights = bool(
-            self.config.get("keyframe_chunk", {}).get("use_adapted_weights", True)
-        )
-        with inference_lock:
-            with inference_weight_context(
-                adapter,
-                use_adapted_weights=use_adapted_weights,
-                snapshot=task.lora_snapshot,
-            ):
-                output = adapter.forward_prepared(prepared)
+        output = adapter.infer_context(prepared, inference_lock, task.lora_snapshot)
         scale_cfg = self.config.get("alignment", {}).get("scale", {})
         scale_maps = output.depth
         use_depth_confidence = bool(
@@ -172,9 +160,7 @@ class ScaleGraphAlignment:
                     confidence_threshold_ratio=confidence_ratio,
                 ),
             )
-        overlap = int(self.config.get("keyframe_chunk", {}).get("chunk_overlap", 0))
-        retained_ids = selected_frame_ids[-overlap:] if overlap else []
-        # Give retained overlap frames their own storage and release the batch.
+        # Copy the overlap so the full batch can be released.
         self.previous_window = (
             (
                 window.chunk_id,
@@ -231,7 +217,7 @@ class ScaleGraphAlignment:
             self.map_alignment.update("keyframe")
 
     def optimize(self, trigger: str) -> None:
-        """Update alignment, solving the main scale graph on keyframe integration and finalization."""
+        """Update the map, reusing the current window scales on loop closure."""
         optimization_id = self.optimization_id
         self.optimization_id += 1
 
@@ -279,12 +265,7 @@ class ScaleGraphAlignment:
                 self.loop_backend.loop_scale_edges,
             )
         else:
-            connected = self.scale_graph.gauge_component()
-            self.depth_scales = {
-                key: value
-                for key, value in self.scale_graph.values.items()
-                if key in connected
-            }
+            self.depth_scales = self.scale_graph.aligned_scales()
         if self.streaming_mapper is not None:
             self.streaming_mapper.submit(
                 self.map_alignment.take_world_updates(),
@@ -339,9 +320,8 @@ class ScaleGraphAlignment:
             )
         layers.inter_edges = tuple(edges)
         factors = layers.factors()
-        overlap = self.config.get("keyframe_chunk", {}).get("chunk_overlap", 0)
-        retained = list(window.selected_frame_ids[-overlap:]) if overlap else []
-        # Reuse scale-cache arrays when possible; keep only the next overlap.
+        retained = self.previous_window[1] if self.previous_window else ()
+        # Reuse cached overlap depths and any available confidence maps.
         self.previous_depth = (
             (
                 RegionalContext(
@@ -399,6 +379,5 @@ class ScaleGraphAlignment:
                     confidence_threshold_ratio=confidence_threshold_ratio,
                 )
             )
-            # Only raw task observations are retained; release resized maps.
             del local_maps, confidence
         return tuple(edges)

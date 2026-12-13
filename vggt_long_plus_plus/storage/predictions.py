@@ -6,13 +6,13 @@ import json
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import numpy as np
 
 from vggt_long_plus_plus.geometry.depth_alignment import DepthLayers
-from vggt_long_plus_plus.geometry.pinhole import PinholeCamera, depth_map, world_points
+from vggt_long_plus_plus.geometry.pinhole import PinholeCamera, depth_map
 
 
 @dataclass(frozen=True)
@@ -24,16 +24,22 @@ class PointMapSample:
     center: np.ndarray | None = None
 
 
+def _read_metadata(path):
+    return json.loads(path.read_text())
+
+
 class PredictionStore:
     """Store camera parameters and depth once per local chunk."""
 
     def __init__(self, root):
         self.root = Path(root)
+        self._latest = None
+        self._metadata = lru_cache(maxsize=64)(_read_metadata)
 
     def window_dir(self, chunk_id):
         return self.root / f"window_{chunk_id:06d}"
 
-    def save(self, chunk_id, output):
+    def save(self, chunk_id, output, layers=None):
         target = self.window_dir(chunk_id)
         target.mkdir(parents=True)
         ids = list(output.frame_ids)
@@ -46,9 +52,13 @@ class PredictionStore:
             json.dumps({"frame_ids": ids, "image_size": list(output.image_size)})
         )
 
-    @lru_cache(maxsize=64)
+        if layers is not None:
+            self._save_depth_alignment(chunk_id, layers)
+        # The mapper reads the latest window from memory and older ones from disk.
+        self._latest = chunk_id, output, layers or {}
+
     def load_window_metadata(self, chunk_id):
-        return json.loads((self.window_dir(chunk_id) / "metadata.json").read_text())
+        return self._metadata(self.window_dir(chunk_id) / "metadata.json")
 
     def load_field(self, chunk_id, field, frame_ids=None):
         ids = self.load_window_metadata(chunk_id)["frame_ids"]
@@ -58,17 +68,9 @@ class PredictionStore:
             array = np.load(target / f"{field}.npy")
             slots = {frame: i for i, frame in enumerate(ids)}
             return {f: array[slots[f]] for f in frames}
-        if field == "point_map":
-            depth, intrinsics, poses = (
-                self.load_field(chunk_id, name, frames)
-                for name in ("depth", "intrinsics", "local_poses")
-            )
-            return {f: world_points(depth[f], intrinsics[f], poses[f]) for f in frames}
-        if field == "point_confidence":
-            field = "depth_confidence"
         return self._load_archive(target / f"{field}.npz", frames)
 
-    def save_depth_alignment(
+    def _save_depth_alignment(
         self, chunk_id: int, frames: dict[int, DepthLayers]
     ) -> None:
         """Persist mapping-only geometry separately from immutable predictions."""
@@ -87,10 +89,13 @@ class PredictionStore:
         self, chunk_id: int, values: dict[int, np.ndarray]
     ) -> None:
         target = self.window_dir(chunk_id)
-        with TemporaryDirectory(prefix=".depth_alignment_", dir=target) as workdir:
-            staged = Path(workdir) / "depth_log_scales.npz"
+        with NamedTemporaryFile(dir=target, delete=False) as handle:
+            staged = Path(handle.name)
+        try:
             self._save_archive(staged, values, list(values), "depth_log_scales")
-            staged.replace(target / staged.name)
+            staged.replace(target / "depth_log_scales.npz")
+        finally:
+            staged.unlink(missing_ok=True)
 
     def load_depth_log_scales(
         self, chunk_id: int, frame_ids: list[int]
@@ -119,16 +124,27 @@ class PredictionStore:
         filter_confidence=True,
         apply_depth_alignment=True,
     ):
-        depth, intrinsics, poses = (
-            self.load_field(chunk_id, name, frame_ids)
-            for name in ("depth", "intrinsics", "local_poses")
-        )
-        confidence = (
-            self.load_field(chunk_id, "depth_confidence", frame_ids)
-            if filter_confidence
-            else {}
-        )
-        layers = self.load_depth_layers(chunk_id, frame_ids)
+        # Corrected samples use the depth solver's latest coefficients on disk.
+        recent = self._latest
+        if not apply_depth_alignment and recent is not None and recent[0] == chunk_id:
+            _, output, layers = recent
+            depth, intrinsics, poses = (
+                output.depth,
+                output.intrinsics,
+                output.local_poses,
+            )
+            confidence = output.depth_confidence
+        else:
+            depth, intrinsics, poses = (
+                self.load_field(chunk_id, name, frame_ids)
+                for name in ("depth", "intrinsics", "local_poses")
+            )
+            confidence = (
+                self.load_field(chunk_id, "depth_confidence", frame_ids)
+                if filter_confidence
+                else {}
+            )
+            layers = self.load_depth_layers(chunk_id, frame_ids)
         samples = {}
         for frame in frame_ids:
             z = depth_map(depth[frame])

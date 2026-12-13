@@ -27,7 +27,7 @@ loop_chunk:
     similarity_threshold: 0.75
     top_k: 5
     min_frame_separation: 80
-    chord_arc_threshold: 0.85
+    chord_arc_threshold: 0.80
     nms_chunk_radius: 2
     rotation_threshold_deg: 90.0
 alignment:

@@ -1,34 +1,35 @@
-"""Reuse frozen image tokens across adjacent local windows."""
+"""Reuse frozen encoder tokens between successive windows of one stream."""
 
-from __future__ import annotations
+import torch
 
 
 class FrameEncodingCache:
-    """The previous local window's image tokens, in encoder coordinates.
-
-    The frozen encoder acts on each image independently, so its tokens remain
-    valid across LoRA updates. The decoder recomputes the window context.
-    Retaining one window covers shared images and bounds the cache size.
-    """
-
     def __init__(self):
         self._tokens = {}
 
-    def encode(self, frame_ids, images, encode_images):
-        import torch
-
+    def encode(self, images, encoder, positions, retain_ids):
+        """Assemble tokens in model order and retain only the next overlap."""
         size = tuple(images.shape[-2:])
-        keys = [(frame_id, size) for frame_id in frame_ids]
-        missing = [index for index, key in enumerate(keys) if key not in self._tokens]
-        if missing:
-            fresh = encode_images(images[missing])
-            self._tokens.update(
-                (keys[index], fresh[row]) for row, index in enumerate(missing)
-            )
-        # Give the current window its own storage and release previous batches.
-        tokens = torch.stack([self._tokens[key] for key in keys])
-        self._tokens = dict(zip(keys, tokens.unbind(0)))
-        return tokens, {
-            "new_frames": len(missing),
-            "cached_frames": len(keys) - len(missing),
-        }
+        rows = [None] * len(positions)
+        for frame, slot in positions.items():
+            rows[slot] = self._tokens.get((frame, size))
+
+        missing = [i for i, row in enumerate(rows) if row is None]
+        if len(missing) == len(rows):
+            tokens = encoder(images)
+        else:
+            if missing:
+                fresh = encoder(images[missing])
+                for i, row in zip(missing, fresh.unbind(), strict=True):
+                    rows[i] = row
+            tokens = torch.stack(rows)
+
+        self._tokens.clear()
+        if retain_ids:
+            # Copy the overlap so no view pins a full window on the GPU.
+            overlap = torch.stack([tokens[positions[f]] for f in retain_ids])
+            self._tokens = {
+                (f, size): row
+                for f, row in zip(retain_ids, overlap.unbind(), strict=True)
+            }
+        return tokens

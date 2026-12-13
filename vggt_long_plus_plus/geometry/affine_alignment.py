@@ -45,7 +45,6 @@ class CalibrationGraph:
         self.occurrences = defaultdict(list)
         self.incident = defaultdict(list)
         self.state = np.empty((0, 4))
-        self.shared_cameras = 0
 
     def add(self, window):
         index = len(self.windows)
@@ -67,7 +66,6 @@ class CalibrationGraph:
             self.targets.append(
                 np.median(self.features[other][first] - feature[second], axis=0)
             )
-            self.shared_cameras += len(shared)
         for slot, frame in enumerate(window.frame_ids):
             self.occurrences[frame].append((index, slot))
         self.windows.append(window)
@@ -110,20 +108,6 @@ class CalibrationGraph:
         ).reshape(-1, 4)
         self.state[active] += delta
         return {self.windows[index].key: self.state[index] for index in active}
-
-    def diagnostics(self):
-        target = np.asarray(self.targets).reshape(-1, 4)
-        pair = np.asarray(self.edges, dtype=int).reshape(-1, 2)
-        residual = self.state[pair[:, 1]] - self.state[pair[:, 0]] - target
-        local = self.state[[w.key[0] == "local" for w in self.windows]]
-        return {
-            "num_windows": len(self.windows),
-            "num_window_pairs": len(pair),
-            "num_shared_cameras": self.shared_cameras,
-            "cost_before": float(np.sum(target**2)),
-            "cost_after": float(np.sum(residual**2) + np.sum(local**2)),
-            "max_local_log_focal_correction": float(np.max(np.abs(local[:, :2]))),
-        }
 
 
 def calibration_affine(poses, intrinsics, correction):

@@ -42,13 +42,9 @@ def _detect_features(image):
     return points, descriptors
 
 
-def load_gray_image(path, image_size):
+def load_gray_image(frames, frame, image_size):
     """Use the same RGB resize and pixel grid as reconstruction inference."""
-    height, width = image_size
-    with Image.open(path) as source:
-        rgb = np.asarray(
-            source.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-        )
+    rgb = frames.resize(frame, image_size[::-1], Image.Resampling.LANCZOS)
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
 
@@ -179,7 +175,7 @@ class ImageMatcher:
         self.device = torch.device(device)
         self.features = features
 
-    def match_images(self, gray, pairs):
+    def match_images(self, images, pairs):
         """Match endpoints with mutual ratio tests and epipolar verification."""
         if not pairs:
             return []
@@ -191,7 +187,9 @@ class ImageMatcher:
                 zip(
                     frames,
                     executor.map(
-                        lambda f: self.features.get(f, gray[f].shape, lambda: gray[f]),
+                        lambda f: self.features.get(
+                            f, images[f].shape[-2:], lambda: gray_image(images[f])
+                        ),
                         frames,
                     ),
                 )
@@ -224,8 +222,7 @@ class ImageMatcher:
             for frame, index in zip(prepared.frame_ids, prepared.inverse, strict=True):
                 if frame in needed:
                     images.setdefault(frame, prepared.images[index])
-        gray = {frame: gray_image(images[frame]) for frame in sorted(needed)}
-        matches = self.match_images(gray, pairs)
+        matches = self.match_images(images, pairs)
         return PreparedImageMatches(
             tuple(pairs), tuple(matches), time.perf_counter() - started
         )

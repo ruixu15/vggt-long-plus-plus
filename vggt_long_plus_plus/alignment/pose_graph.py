@@ -1,6 +1,8 @@
-"""Sim(3) pose graphs shared by streaming alignment and measurement replay."""
+"""Sim(3) pose graphs for sequential and loop constraints."""
 
 from __future__ import annotations
+
+from itertools import pairwise
 
 from vggt_long_plus_plus.graph.factor_graph import FactorGraph
 from vggt_long_plus_plus.graph.factors import LocalPoseFactor, LoopFactor
@@ -9,14 +11,15 @@ from vggt_long_plus_plus.graph.nodes import FrameNode
 
 
 def build_pose_graph(initial, current, constraints, config):
-    """Use local-chain measurements with an independently initialized pose state."""
+    """Express the current poses in the scale of the updated local chain."""
     graph = FactorGraph()
     ids = sorted(initial)
+    anchor = ids[0]
+    scale_ratio = initial[anchor].scale / current[anchor].scale
     for chunk_id in ids:
-        graph.add_frame(
-            FrameNode(chunk_id, current[chunk_id], fixed=chunk_id == ids[0])
-        )
-    for first, second in zip(ids[:-1], ids[1:], strict=True):
+        pose = current[chunk_id].rescaled(scale_ratio)
+        graph.add_frame(FrameNode(chunk_id, pose, fixed=chunk_id == anchor))
+    for first, second in pairwise(ids):
         graph.add_factor(
             LocalPoseFactor(
                 float(config.get("sequential_weight", 1.0)),

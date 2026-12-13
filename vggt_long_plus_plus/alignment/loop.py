@@ -31,10 +31,7 @@ from vggt_long_plus_plus.reconstruction.image_matching import (
     mutual_sift_matches,
     relative_rotation_from_matches,
 )
-from vggt_long_plus_plus.reconstruction.lora import (
-    LoRASnapshot,
-    inference_weight_context,
-)
+from vggt_long_plus_plus.reconstruction.lora import LoRASnapshot
 
 from .depth import LocalObservations, local_depth_edges
 from .pose_graph import build_pose_graph, pose_optimizer
@@ -75,24 +72,22 @@ class LoopAlignment:
     def __init__(
         self,
         config: dict,
-        dataset,
+        frames,
         store,
         *,
         map_alignment,
         observation_chunk_ids,
         image_features,
-        detector_type=SaladLoopDetector,
         depth_graph: RegionalDepthGraph | None = None,
     ) -> None:
         self.config = config
-        self.dataset = dataset
+        self.frames = frames
         self.store = store
-        self.detector_type = detector_type
         self.depth_graph = depth_graph
         self.depth_alignment_enabled = depth_graph is not None and config.get(
             "alignment", {}
         ).get("depth", {}).get("enabled", False)
-        # Retrieval belongs to the publisher; constraints to the sole graph writer.
+        # The retrieval worker updates the index and the graph worker adds constraints.
         self.detector = None
         self.constraints = []
         self.loop_scale_edges = []
@@ -105,16 +100,16 @@ class LoopAlignment:
             detector_cfg.get("rotation_threshold_deg", 90.0)
         )
 
-    def observe(self, window, frame_ids, inference_lock, snapshot):
-        cfg = self.config["loop_chunk"]
-        candidates = ()
-        if frame_ids:
-            if self.detector is None:
-                self.detector = self.detector_type(
-                    cfg,
-                    self.dataset.image_paths_for(range(len(self.dataset))),
+    def retrieve(self, frame_ids, inference_lock):
+        if self.detector is None:
+            with inference_lock:
+                self.detector = SaladLoopDetector(
+                    self.config["loop_chunk"], self.frames
                 )
-            candidates = self.detector.observe(frame_ids, inference_lock)
+        return self.detector.observe(frame_ids, inference_lock)
+
+    def observe(self, window, candidates, snapshot):
+        """Screen proposals against the geometry committed for this window."""
         selected = []
         for loop in self.selector.observe(window, candidates, snapshot.centers):
             sizes, intrinsics, rotations = [], [], []
@@ -140,24 +135,19 @@ class LoopAlignment:
         return tuple(selected)
 
     def close_detector(self):
-        if self.detector is not None:
-            self.detector.close()
+        self.detector = None
 
     def verify(self, task):
         """Check retrieved images before preparing a joint reconstruction."""
 
         loop, geometry = task.window, task.geometry
         frames = (loop.candidate.frame_a, loop.candidate.frame_b)
-        paths = self.dataset.image_paths_for(frames)
-        features = []
-        for frame, image_size, path in zip(
-            frames, geometry.image_sizes, paths, strict=True
-        ):
-            features.append(
-                self.image_features.get(
-                    frame, image_size, lambda: load_gray_image(path, image_size)
-                )
+        features = [
+            self.image_features.get(
+                frame, size, lambda: load_gray_image(self.frames, frame, size)
             )
+            for frame, size in zip(frames, geometry.image_sizes, strict=True)
+        ]
         source, target = mutual_sift_matches(*features)
         rotation, _ = relative_rotation_from_matches(
             source, target, *geometry.intrinsics
@@ -187,8 +177,7 @@ class LoopAlignment:
         if self.selector.redundant(loop):
             return None
         self.selector.accept(loop)
-        # One task owns the read buffer. Historical observations arrive while
-        # images are prepared and the joint forward uses the shared model.
+        # Load local observations in parallel with joint loop reconstruction.
         with ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="loop-read"
         ) as reader:
@@ -196,19 +185,9 @@ class LoopAlignment:
                 self._load_observations, loop, task.trigger_local_chunk
             )
             prepared = adapter.prepare_input(
-                list(range(len(loop.frame_ids))),
-                self.dataset.image_paths_for(loop.frame_ids),
-                0,
+                range(len(loop.frame_ids)), 0, source_ids=loop.frame_ids
             )
-
-            with inference_lock:
-                with inference_weight_context(
-                    adapter,
-                    use_adapted_weights=task.lora_snapshot is not None,
-                    snapshot=task.lora_snapshot,
-                ):
-                    output = adapter.forward_prepared(prepared)
-
+            output = adapter.infer_context(prepared, inference_lock, task.lora_snapshot)
             observations = pending.result()
 
         constraint = self._constraint_from_output(
@@ -320,8 +299,7 @@ class LoopAlignment:
             output,
             observations,
         )
-        # Each alignment maps the common reconstruction into one local
-        # window, so A o inv(B) maps window B into window A.
+        # Both alignments map the joint reconstruction into local window coordinates.
         measurement_b_to_a = alignment_a.compose(alignment_b.inverse())
         factors = (
             self._depth_factors(
@@ -402,7 +380,7 @@ class LoopAlignment:
         settings = self.config.get("alignment", {}).get("depth", {})
         confidence_ratio = get_scale_confidence_threshold_ratio(self.config)
         split, count = len(loop.frame_ids_a), len(loop.frame_ids)
-        # Slots identify occurrences; temporal edges stay within each segment.
+        # Temporal edges connect adjacent slots within each side of the loop.
         temporal_pairs = [
             pair
             for start, stop in ((0, split), (split, count))

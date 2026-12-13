@@ -35,7 +35,6 @@ class StreamingMapper:
         self.producer_graph = depth_graph
         self.solver = RegionalDepthGraph() if depth_graph is not None else None
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mapping")
-        self.images = ThreadPoolExecutor(max_workers=4, thread_name_prefix="map-images")
         self.condition = Condition()
         self.pending = None
         self.stopping = self.finished = False
@@ -47,7 +46,6 @@ class StreamingMapper:
             self.writer = self.executor.submit(MapBlockWriter, self.path).result()
         except BaseException:
             self.executor.shutdown(wait=True)
-            self.images.shutdown(wait=True)
             raise
         artifacts.streaming_map = StreamingMapReader(self.path)
         self.worker = self.executor.submit(self._run)
@@ -65,7 +63,7 @@ class StreamingMapper:
                 else None
             )
             self.request_id += 1
-            # A delayed consumer must see the latest transform for every changed chunk.
+            # Merge pending updates by keeping the latest transform per chunk.
             changes = self.pending.transforms if self.pending is not None else {}
             changes.update((w, matrix.copy()) for w, matrix in transforms.items())
             self.pending = _MapUpdate(changes, depth, self.request_id)
@@ -105,7 +103,9 @@ class StreamingMapper:
             apply_depth_alignment=False,
         )
         colors = list(
-            self.images.map(self.artifacts._sample_colors, frames, samples.values())
+            self.artifacts.frames.map(
+                self.artifacts._sample_colors, frames, samples.values()
+            )
         )
         return pack_geometry(samples, colors)
 
@@ -153,7 +153,6 @@ class StreamingMapper:
                 self.producer_graph._solved_scales = self.solver._solved_scales
         finally:
             self.executor.shutdown(wait=True)
-            self.images.shutdown(wait=True, cancel_futures=True)
 
     def __enter__(self):
         return self

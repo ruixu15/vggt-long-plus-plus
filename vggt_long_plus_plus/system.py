@@ -17,6 +17,7 @@ from vggt_long_plus_plus.chunks.ownership import assign_canonical_owners
 from vggt_long_plus_plus.graph.depth_graph import RegionalDepthGraph
 from vggt_long_plus_plus.graph.scale_graph import ScaleFactorGraph
 from vggt_long_plus_plus.pipeline.artifacts import RunArtifacts
+from vggt_long_plus_plus.pipeline.frames import FrameReader
 from vggt_long_plus_plus.pipeline.streaming import StreamingPipeline
 from vggt_long_plus_plus.pipeline.streaming_mapper import StreamingMapper
 from vggt_long_plus_plus.reconstruction.image_matching import SiftFeatureCache
@@ -39,6 +40,13 @@ def reconstruct(dataset, config, output):
     torch.manual_seed(seed)
     output = Path(output)
     output.mkdir(parents=True)
+    with FrameReader(dataset) as frames:
+        _run(frames, adapter, config, output, seed)
+    return output
+
+
+def _run(frames, adapter, config, output, seed):
+    dataset = frames.dataset
     store = PredictionStore(output / "local")
     settings = config["local_chunk"]
     windows = build_local_chunks(
@@ -64,17 +72,15 @@ def reconstruct(dataset, config, output):
     )
     loops = LoopAlignment(
         config,
-        dataset,
+        frames,
         store,
         map_alignment=alignment,
         observation_chunk_ids=observations,
         image_features=image_features,
         depth_graph=depth_graph,
     )
-    model = adapter(config, dataset)
-    artifacts = RunArtifacts(
-        config, dataset, store, output, np.random.default_rng(seed)
-    )
+    model = adapter(config, frames)
+    artifacts = RunArtifacts(config, frames, store, output, np.random.default_rng(seed))
     with StreamingMapper(artifacts, windows, owners, depth_graph) as mapper:
         scales_backend = ScaleGraphAlignment(
             config,
@@ -86,19 +92,9 @@ def reconstruct(dataset, config, output):
             streaming_mapper=mapper,
         )
         pipeline = StreamingPipeline(
-            config,
-            dataset,
-            store,
-            scales_backend,
-            windows,
-            owners,
-            observation_chunk_ids=observations,
-            map_alignment=alignment,
-            loop_backend=loops,
-            image_features=image_features,
+            config, scales_backend, windows, owners, observations, image_features
         )
         pipeline.run(model)
         scales_backend.optimize("final")
     alignment.publish(dataset.sequence, output)
     artifacts.write_dense_map()
-    return output

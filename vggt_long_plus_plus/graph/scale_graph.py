@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -38,8 +37,6 @@ class ScaleOptimizationResult:
     cost_after: float
     iterations: int
     converged: bool
-    connected_local_nodes: int
-    connected_keyframe_nodes: int
 
 
 def relative_scale_edge(
@@ -69,15 +66,11 @@ def relative_scale_edge(
 
 
 class ScaleFactorGraph:
-    """Factor graph over local and keyframe context log-scales.
+    """Estimate window scales from shared depths.
 
-    A node value ``x`` multiplies its raw window geometry by ``exp(x)``. Each
-    measured edge contributes ``x_a - x_b`` minus the median of the
-    pixel-aligned per-pixel log-scale ratios measured from node ``a`` to node
-    ``b``.
+    Each window scales its geometry by ``exp(x)``. Shared depths constrain
+    ``x_a - x_b`` to ``log(depth_b / depth_a)``.
     """
-
-    gauge_model = "shared_window_scale"
 
     def __init__(
         self,
@@ -128,7 +121,7 @@ class ScaleFactorGraph:
         if edge is not None:
             log_scale = self._initial_value(("local", chunk_id), (edge,))
             self.edges.append(edge)
-        self.local_scales[chunk_id] = 0.0 if chunk_id == 0 else float(log_scale)
+        self.local_scales[chunk_id] = float(log_scale)
 
     def add_keyframe_node(self, chunk_id: int, edges: tuple[ScaleEdge, ...]) -> None:
         key = ("keyframe", int(chunk_id))
@@ -150,22 +143,36 @@ class ScaleFactorGraph:
                     stack.append(neighbor)
         return connected
 
+    def _fixed_scales(self) -> dict[ScaleNodeKey, float]:
+        if self.prior_weight or 0 not in self.local_scales:
+            return {}
+        return {("local", 0): 0.0}
+
     def gauge_component(self) -> set[ScaleNodeKey]:
-        roots = [("local", 0)] if 0 in self.local_scales else []
-        return self._connected_nodes(self.edges, roots)
+        if self.prior_weight:
+            return set(self.values)
+        return self._connected_nodes(self.edges, self._fixed_scales())
 
     @property
     def values(self) -> dict[ScaleNodeKey, float]:
-        return {
-            **{("local", key): value for key, value in self.local_scales.items()},
-            **{("keyframe", key): value for key, value in self.keyframe_scales.items()},
-        }
+        groups = (("local", self.local_scales), ("keyframe", self.keyframe_scales))
+        return {(kind, i): x for kind, scales in groups for i, x in scales.items()}
+
+    def aligned_scales(self) -> dict[ScaleNodeKey, float]:
+        values = self.values
+        if self.prior_weight:
+            return values
+        connected = self.gauge_component()
+        if len(connected) == len(values):
+            return values
+        return {key: value for key, value in values.items() if key in connected}
 
     def conditioned_scales(self, local_scales, extra_edges=()):
         """Return auxiliary scale estimates conditioned on final local gauges."""
         fixed = {("local", key): value for key, value in local_scales.items()}
         edges = [*self.edges, *extra_edges]
-        initial = self.values | fixed
+        initial = self.values
+        initial.update(fixed)
         estimates = {}
         for edge in extra_edges:
             for key, neighbor, sign in (
@@ -182,30 +189,17 @@ class ScaleFactorGraph:
         values, _ = self._solve(initial, fixed, edges)
         return values
 
-    @property
-    def fully_connected(self) -> bool:
-        return self.values.keys() == self.gauge_component()
-
-    @property
-    def edge_counts(self) -> dict[str, int]:
-        return dict(Counter(edge.semantic_type for edge in self.edges))
-
     def optimize(self) -> ScaleOptimizationResult:
-        fixed = {("local", 0): 0.0} if 0 in self.local_scales else {}
-        values, result = self._solve(self.values, fixed, self.edges)
+        values, result = self._solve(self.values, self._fixed_scales(), self.edges)
         for key, value in values.items():
             self._set_value(key, value)
         return result
 
-    def _cost(self, residual, state) -> float:
-        edge_cost = huber(self.huber_delta, residual).sum()
-        return float(edge_cost + 0.5 * self.prior_weight * (state @ state))
-
     def _solve(self, initial, fixed, edges):
-        component = self._connected_nodes(edges, fixed)
-        local_count = sum(key[0] == "local" for key in component)
-        keyframe_count = sum(key[0] == "keyframe" for key in component)
-        variable_keys = sorted(component.difference(fixed))
+        component = (
+            initial.keys() if self.prior_weight else self._connected_nodes(edges, fixed)
+        )
+        variable_keys = sorted(component - fixed.keys())
         component_edges = [
             edge
             for edge in edges
@@ -214,52 +208,48 @@ class ScaleFactorGraph:
             and not (edge.node_a in fixed and edge.node_b in fixed)
         ]
 
+        if not variable_keys:
+            return dict(fixed), ScaleOptimizationResult(0.0, 0.0, 0, True)
+
         offsets = {key: index for index, key in enumerate(variable_keys)}
-        rows: list[int] = []
-        columns: list[int] = []
-        signs: list[float] = []
+        n_vars = len(variable_keys)
+        edge_count = len(component_edges)
+        row_count = edge_count + (n_vars if self.prior_weight else 0)
+        measurements = np.zeros(row_count)
+        base_weights = np.ones(row_count)
+        rows, columns, signs = [], [], []
         for row, edge in enumerate(component_edges):
+            measurements[row] = (
+                edge.log_ratio
+                - fixed.get(edge.node_a, 0.0)
+                + fixed.get(edge.node_b, 0.0)
+            )
             for key, sign in ((edge.node_a, 1.0), (edge.node_b, -1.0)):
                 if key in offsets:
                     rows.append(row)
                     columns.append(offsets[key])
                     signs.append(sign)
+
+        if self.prior_weight:
+            base_weights[edge_count:] = self.prior_weight
+            rows.extend(range(edge_count, row_count))
+            columns.extend(range(n_vars))
+            signs.extend([1.0] * n_vars)
+
         incidence = coo_matrix(
-            (signs, (rows, columns)),
-            shape=(len(component_edges), len(variable_keys)),
-            dtype=np.float64,
+            (signs, (rows, columns)), shape=(row_count, n_vars)
         ).tocsr()
-        measurements = np.asarray(
-            [
-                edge.log_ratio
-                - fixed.get(edge.node_a, 0.0)
-                + fixed.get(edge.node_b, 0.0)
-                for edge in component_edges
-            ],
-            dtype=np.float64,
-        )
         state = np.asarray([initial[key] for key in variable_keys], dtype=np.float64)
+        delta = self.huber_delta
         residual = incidence @ state - measurements
-        cost_before = self._cost(residual, state)
-        if not variable_keys:
-            return dict(fixed), ScaleOptimizationResult(
-                cost_before,
-                cost_before,
-                0,
-                True,
-                local_count,
-                keyframe_count,
-            )
+        cost_before = float(base_weights @ huber(delta, residual))
         transpose = incidence.T.tocsr()
         converged = False
         completed_iterations = 0
         for iteration in range(self.max_iterations):
-            # Robust weights change each iteration; graph connectivity does not.
-            weights = self.huber_delta / np.maximum(np.abs(residual), self.huber_delta)
+            weights = base_weights / np.maximum(1.0, np.abs(residual) / delta)
             if self.linear_solver == "normal_equations":
                 normal = transpose @ incidence.multiply(weights[:, None])
-                if self.prior_weight:
-                    normal.setdiag(normal.diagonal() + self.prior_weight)
                 updated = np.asarray(
                     spsolve(normal.tocsc(), transpose @ (weights * measurements))
                 )
@@ -270,7 +260,6 @@ class ScaleFactorGraph:
                     lsmr(
                         system,
                         scales * measurements,
-                        damp=np.sqrt(self.prior_weight),
                         atol=1.0e-12,
                         btol=1.0e-12,
                         maxiter=max(100, 2 * len(variable_keys)),
@@ -291,9 +280,7 @@ class ScaleFactorGraph:
         values.update(zip(variable_keys, map(float, state), strict=True))
         return values, ScaleOptimizationResult(
             cost_before,
-            self._cost(residual, state),
+            float(base_weights @ huber(delta, residual)),
             completed_iterations,
             converged,
-            local_count,
-            keyframe_count,
         )

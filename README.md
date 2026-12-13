@@ -5,7 +5,10 @@
   </picture>
 </h1>
 
-<p align="center"><strong>Related repositories</strong> · <a href="https://github.com/DengKaiCQ/VGGT-Long">VGGT-Long</a> · <a href="https://github.com/DengKaiCQ/Pi-Long">Pi-Long</a></p>
+<p align="center">
+  <strong>Related repositories</strong> · <a href="https://github.com/DengKaiCQ/VGGT-Long">VGGT-Long</a> · <a href="https://github.com/DengKaiCQ/Pi-Long">Pi-Long</a>
+  &nbsp;|&nbsp; <a href="docs/pi4/README.md"><strong>VGGT-Long++ (π⁴)</strong></a>
+</p>
 
 <p align="center">This repository contains the source code for <strong>VGGT-Long++</strong>.</p>
 
@@ -17,7 +20,9 @@
   <a href="#reconstruction-gallery">Gallery</a>
 </p>
 
-**Abstract.** Extending feed-forward foundation models to long-sequence 3D reconstruction typically relies on registering adjacent overlapping chunks reconstructed independently. However, the same images may yield inconsistent geometric predictions across chunks, causing drift and degrading global reconstruction quality during sequential registration. VGGT-Long mitigates this issue through loop constraints and global Sim(3) optimization. Yet adjacent registration constraints still rely on local overlaps, while joint Sim(3) optimization may allow scale and pose errors to compensate for one another. A single similarity transformation also cannot fully resolve geometric discrepancies between chunks. Motivated by these observations, we propose **VGGT-Long++**, which extends this framework toward globally consistent long-sequence 3D reconstruction. Specifically, scale-wise graph optimization exploits long-range scale constraints from jointly reconstructed keyframe chunks to refine the registration chain of local chunks. Depth and affine alignment corrects residual geometric discrepancies across registered chunks through layer-wise depth adjustments and chunk-wise affine transformations. Camera-guided online adaptation further combines consistency and epipolar supervision to progressively improve the accuracy and cross-chunk consistency of subsequent predictions. Without additional offline training, VGGT-Long++ achieves state-of-the-art trajectory accuracy using uncalibrated monocular RGB, with average ATE RMSEs of 10.55, 1.41, and 3.59 m on KITTI, Oxford Spires, and VBR, respectively. Further evaluations demonstrate improved dense reconstruction quality and efficient streaming execution.
+<p align="justify">
+  <strong>Abstract.</strong> Extending feed-forward foundation models to long-sequence 3D reconstruction typically relies on registering adjacent overlapping chunks reconstructed independently. However, the same images may yield inconsistent geometric predictions across chunks, causing drift and degrading global reconstruction quality during sequential registration. VGGT-Long mitigates this issue through loop constraints and global Sim(3) optimization. Yet adjacent registration constraints still rely on local overlaps, while joint Sim(3) optimization may allow scale and pose errors to compensate for one another. A single similarity transformation also cannot fully resolve geometric discrepancies between chunks. Motivated by these observations, we propose <strong>VGGT-Long++</strong>, which extends this framework toward globally consistent long-sequence 3D reconstruction. Specifically, scale-wise graph optimization exploits long-range scale constraints from jointly reconstructed keyframe chunks to refine the registration chain of local chunks. Depth and affine alignment corrects residual geometric discrepancies across registered chunks through layer-wise depth adjustments and chunk-wise affine transformations. Camera-guided online adaptation further combines consistency and epipolar supervision to progressively improve the accuracy and cross-chunk consistency of subsequent predictions. Without additional offline training, VGGT-Long++ achieves state-of-the-art trajectory accuracy using uncalibrated monocular RGB, with average ATE RMSEs of 10.55, 1.41, and 3.59 m on KITTI, Oxford Spires, and VBR, respectively. Further evaluations demonstrate improved dense reconstruction quality and efficient streaming execution.
+</p>
 
 ![VGGT-Long++ pipeline](assets/pipeline.png)
 
@@ -28,7 +33,8 @@
 
 ### Updates
 
-- `[08 Dec 2026]` Added optional π⁴ support, achieving the lowest mean ATE RMSE among compared methods on KITTI Odometry (**6.45 m**, excluding sequence 01). [Setup and results](docs/pi4/README.md)
+- `[13 Dec 2026]` Optimized streaming reconstruction. VGGT-Long++ with online adaptation now runs at **31.53 FPS** on KITTI Odometry.
+- `[08 Dec 2026]` Added optional π⁴ support, achieving the lowest mean ATE RMSE among the compared methods on KITTI Odometry (**6.33 m**, excluding sequence 01). [Setup and results](docs/pi4/README.md)
 
 ## 1. Environment Setup
 
@@ -87,7 +93,7 @@ outputs/my-sequence/
 
 Use `--config path/to/config.yaml` to override the [default settings](vggt_long_plus_plus/configs/base.yaml).
 
-Set `online_adaptation.activation_checkpoint` to `true` to save GPU memory (**7.31 GiB peak at 28.11 FPS** on KITTI Odometry).
+Set `online_adaptation.activation_checkpoint` to `true` to save GPU memory (**5.09 GiB peak at 28.12 FPS** on KITTI Odometry).
 
 <details>
 <summary>Reconstruct a video with FFmpeg</summary>

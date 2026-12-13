@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from dataclasses import replace
+from itertools import islice
 
 import numpy as np
 
@@ -15,39 +16,100 @@ from vggt_long_plus_plus.geometry.scale_measurement import (
 )
 from vggt_long_plus_plus.geometry.sim3 import Sim3
 from vggt_long_plus_plus.graph.scale_graph import relative_scale_edge
+from vggt_long_plus_plus.reconstruction.frame_encoding_cache import FrameEncodingCache
 
 from .local_chunk import LocalChunk
 
 logger = logging.getLogger(__name__)
 
 
-class LocalReconstructor:
-    """Infer disjoint window pairs and publish each window exactly once."""
+def window_batches(windows, size, adapt):
+    """Yield disjoint window pairs for adaptation and single windows for inference."""
+    index = 0
+    while index < len(windows):
+        first = windows[index]
+        if adapt and index + 1 < len(windows):
+            second = windows[index + 1]
+            shared = sorted(set(first.frame_ids).intersection(second.frame_ids))
+            if (
+                len(first.frame_ids) == len(second.frame_ids) == size
+                and len(shared) >= 3
+            ):
+                yield (first, second), shared
+                index += 2
+                continue
+        yield (first,), ()
+        index += 1
 
-    def __init__(
-        self,
-        adapter,
-        store,
-        config: dict,
-        inference_lock=None,
-        self_tuner=None,
-        require_depth_layers=False,
-        map_alignment=None,
-        snapshot_weights=None,
-    ):
+
+def _next_overlap(window, windows):
+    next_id = window.chunk_id + 1
+    if next_id == len(windows):
+        return ()
+    return tuple(range(windows[next_id].start, window.end_exclusive))
+
+
+class LocalReconstructor:
+    """Overlap input preparation with inference and publish windows in order."""
+
+    def __init__(self, adapter, store, config, inference_lock, adaptation):
         self.adapter = adapter
         self.store = store
-        self.config = config
         self.inference_lock = inference_lock
-        self.self_tuner = self_tuner
-        scale_config = config.get("alignment", {}).get("scale", {})
-        self.ff_enabled = scale_config.get("local_local", {}).get("enabled", True)
+        self.adaptation = adaptation
+        self.encoding_cache = FrameEncodingCache()
+        self.size = config["local_chunk"]["chunk_size"]
+        self.ff_enabled = config["alignment"]["scale"]["local_local"]["enabled"]
         self.confidence_ratio = get_scale_confidence_threshold_ratio(config)
-        self.depth_alignment = config.get("alignment", {}).get("depth", {})
-        self.require_depth_layers = require_depth_layers
-        self.map_alignment = map_alignment
-        self.snapshot_weights = snapshot_weights
-        self.published_weights = None
+        self.depth_alignment = config["alignment"]["depth"]
+
+    def _prepare(self, batch, sequence):
+        windows, shared = batch
+        inputs = tuple(
+            self.adapter.prepare_input(
+                w.frame_ids,
+                w.anchor_frame_id,
+                cache=self.encoding_cache,
+                retain_ids=_next_overlap(w, sequence),
+            )
+            for w in windows
+        )
+        matches = self.adaptation.prepare_image_matches(*inputs) if shared else None
+        return windows, shared, inputs, matches
+
+    def _infer(self, pending):
+        windows, shared, inputs, matches = pending.result()
+        with self.inference_lock:
+            if shared:
+                outputs = self.adaptation.adapt_pair(
+                    *inputs, shared, image_matches=matches
+                )
+            else:
+                outputs = (self.adapter.forward_prepared(inputs[0]),)
+            # Capture this batch's weights before the next local update.
+            weights = self.adaptation.lora_state.snapshot() if self.adaptation else None
+        return windows, outputs, weights
+
+    def _outputs(self, windows):
+        batches = window_batches(windows, self.size, self.adaptation is not None)
+        with (
+            ThreadPoolExecutor(1, thread_name_prefix="local-inputs") as cpu,
+            ThreadPoolExecutor(1, thread_name_prefix="local-model") as model,
+        ):
+
+            def submit(batch):
+                return model.submit(
+                    self._infer, cpu.submit(self._prepare, batch, windows)
+                )
+
+            pending = deque(submit(batch) for batch in islice(batches, 2))
+            while pending:
+                group, outputs, weights = pending.popleft().result()
+                if (batch := next(batches, None)) is not None:
+                    pending.append(submit(batch))
+                for window, output in zip(group, outputs, strict=True):
+                    yield window, output, len(group) == 2, weights
+                del outputs, output
 
     def _transition(self, previous_window, previous, window, output):
         shared = tuple(sorted(set(previous.frame_ids) & set(output.frame_ids)))
@@ -68,110 +130,18 @@ class LocalReconstructor:
         )
         return edge, registration
 
-    def _prepare_batch(self, windows, index):
-        """Prepare one inference window or online adaptation pair on the CPU."""
-        size = self.config["local_chunk"]["chunk_size"]
-        first = windows[index]
-        second = windows[index + 1] if index + 1 < len(windows) else None
-        shared = sorted(set(first.frame_ids) & set(second.frame_ids)) if second else []
-        paired = (
-            self.self_tuner is not None
-            and second is not None
-            and len(first.frame_ids) == len(second.frame_ids) == size
-            and len(shared) >= 3
-        )
-        batch = (first, second) if paired else (first,)
-        prepared = tuple(
-            self.adapter.prepare_input(
-                list(window.frame_ids), None, window.anchor_frame_id
-            )
-            for window in batch
-        )
-        matches = self.self_tuner.prepare_image_matches(*prepared) if paired else None
-        return batch, prepared, shared, matches
-
-    def _inference_batches(self, windows):
-        """Prepare inputs while the preceding batch runs on the model worker."""
-        guard = self.inference_lock or nullcontext()
-        with ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="local-inputs"
-        ) as worker:
-            index = 0
-            pending = (
-                worker.submit(self._prepare_batch, windows, index) if windows else None
-            )
-            while pending is not None:
-                batch, prepared, shared, image_matches = pending.result()
-                next_index = index + len(batch)
-                pending = (
-                    worker.submit(self._prepare_batch, windows, next_index)
-                    if next_index < len(windows)
-                    else None
-                )
-                first = batch[0]
-                if len(batch) == 2:
-                    second = batch[1]
-                    with guard:
-                        output_a, output_b = self.self_tuner.adapt_pair(
-                            *prepared,
-                            shared,
-                            image_matches=image_matches,
-                        )
-                        weights = (
-                            self.snapshot_weights() if self.snapshot_weights else None
-                        )
-                    del prepared, image_matches
-                    yield (
-                        (
-                            (
-                                first,
-                                output_a,
-                                True,
-                                index // 2,
-                                2,
-                            ),
-                            (second, output_b, True, index // 2, 0),
-                        ),
-                        weights,
-                    )
-                    del output_a, output_b
-                else:
-                    with guard:
-                        output = self.adapter.forward_prepared(prepared[0])
-                        weights = (
-                            self.snapshot_weights() if self.snapshot_weights else None
-                        )
-                    del prepared, image_matches
-                    yield ((first, output, False, index // 2, 1),), weights
-                    del output
-                index = next_index
-
-    def _outputs(self, windows):
-        """Overlap one model batch with ordered CPU geometry and publication."""
-        batches = self._inference_batches(windows)
-        try:
-            with ThreadPoolExecutor(
-                max_workers=1, thread_name_prefix="local-model"
-            ) as worker:
-                pending = worker.submit(next, batches, None)
-                while (batch := pending.result()) is not None:
-                    outputs, self.published_weights = batch
-                    pending = worker.submit(next, batches, None)
-                    yield from outputs
-        finally:
-            batches.close()
-
     def run(self, windows: list[LocalChunk], consume_output) -> None:
         started = time.perf_counter()
         transform = Sim3.identity()
         previous = previous_window = None
         previous_layers = None
-        forwards = 0
+        forwards = updates = 0
         logger.info(
             f"Local reconstruction: {len(windows)} chunks",
         )
-        for window, output, adapted, pair_id, forward_count in self._outputs(windows):
-            forwards += forward_count
+        for window, output, adapted, weights in self._outputs(windows):
+            forwards += 1
+            updates += int(adapted)
             edge = registration = None
             if previous is not None:
                 edge, registration = self._transition(
@@ -180,27 +150,21 @@ class LocalReconstructor:
                 transform = transform.compose(registration)
             layers = None
             align_depth = self.depth_alignment.get("enabled", False)
-            if align_depth or self.require_depth_layers:
+            if align_depth:
                 layers = align_local_depth(
                     window.chunk_id,
                     output,
                     previous,
-                    previous_layers if align_depth else None,
+                    previous_layers,
                     registration.scale if registration else 1.0,
                     self.depth_alignment,
                     self.confidence_ratio,
                 )
-            map_window = (
-                self.map_alignment.prepare_local(window, output, registration)
-                if self.map_alignment is not None
-                else None
-            )
-            self.store.save(window.chunk_id, output)
-            if layers is not None:
-                self.store.save_depth_alignment(window.chunk_id, layers.frames)
+            self.store.save(window.chunk_id, output, layers.frames if layers else None)
             logger.info(
                 f"LOCAL | window={window.chunk_id + 1}/{len(windows)} "
-                f"frames={window.start}:{window.end_exclusive} infer={output.wall_time_sec:.2f}s adapted={adapted}",
+                f"frames={window.start}:{window.end_exclusive} "
+                f"infer={output.wall_time_sec:.2f}s adapted={adapted}",
             )
             consume_output(
                 window,
@@ -208,12 +172,11 @@ class LocalReconstructor:
                 transform,
                 edge if self.ff_enabled else None,
                 layers,
-                map_window,
+                registration,
+                weights,
             )
             if window.chunk_id + 1 < len(windows):
-                shared = sorted(
-                    set(output.frame_ids) & set(windows[window.chunk_id + 1].frame_ids)
-                )
+                shared = _next_overlap(window, windows)
                 previous_window, previous = window, output.retain(shared)
                 previous_layers = (
                     replace(
@@ -227,5 +190,5 @@ class LocalReconstructor:
                 )
             del output, layers
         logger.info(
-            f"LOCAL | done forwards={forwards} elapsed={time.perf_counter() - started:.1f}s",
+            f"LOCAL | done forwards={forwards} updates={updates // 2} elapsed={time.perf_counter() - started:.1f}s",
         )

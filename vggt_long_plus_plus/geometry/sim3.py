@@ -94,19 +94,18 @@ class Sim3:
         result[:3, 3] = self.translation
         return result
 
-    @property
-    def se3_matrix(self) -> np.ndarray:
-        result = np.eye(4, dtype=np.float64)
-        result[:3, :3] = self.rotation
-        result[:3, 3] = self.translation
-        return result
-
     def inverse(self) -> "Sim3":
         inv_scale = 1.0 / self.scale
         inv_rotation = self.rotation.T
         return Sim3(
             inv_scale, inv_rotation, -inv_scale * inv_rotation @ self.translation
         )
+
+    def rescaled(self, factor: float) -> "Sim3":
+        """Scale output coordinates about the world origin."""
+        if factor == 1.0:
+            return self
+        return Sim3(factor * self.scale, self.rotation, factor * self.translation)
 
     def compose(self, other: "Sim3") -> "Sim3":
         return Sim3(

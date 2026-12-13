@@ -12,14 +12,11 @@ class Pi3Adapter(ChunkAdapter):
     patch_size = 14
 
     def __init__(self, config: dict, image_provider) -> None:
-        from .frame_encoding_cache import FrameEncodingCache
-
         super().__init__(config, image_provider)
         self.head_checkpoint = bool(
             config.get("online_adaptation", {}).get("head_checkpoint", False)
         )
         self._load_model(Path(config["model"]["weights"]))
-        self.frame_encoding_cache = FrameEncodingCache()
 
     def _load_model(self, weights: Path) -> None:
         import torch
@@ -90,7 +87,7 @@ class Pi3Adapter(ChunkAdapter):
         images_b = prepared_b.images.to(
             self.device, non_blocking=prepared_b.images.is_pinned()
         )
-        network_a = self._run_local_network(
+        network_a = self._run_network(
             prepared_a,
             images_a,
             enable_grad=True,
@@ -100,7 +97,7 @@ class Pi3Adapter(ChunkAdapter):
         with torch.no_grad():
             output_a = self._build_output(prepared_a, network_a)
 
-        network_b = self._run_local_network(
+        network_b = self._run_network(
             prepared_b,
             images_b,
             enable_grad=True,
@@ -143,63 +140,25 @@ class Pi3Adapter(ChunkAdapter):
         )
         return restored
 
-    def _run_local_network(
+    def _run_network(
         self,
         prepared,
         images,
         *,
         enable_grad=False,
         gradient_frame_ids=None,
-    ):
+    ) -> NetworkOutput:
         import torch
 
-        frame_ids = [None] * len(prepared.frame_ids)
-        for frame_id, index in zip(prepared.frame_ids, prepared.inverse, strict=True):
-            frame_ids[index] = frame_id
         started = start_inference_timer(self.device)
-        gradient_options = {}
+        head_gradient_indices = None
         if gradient_frame_ids is not None:
-            positions = dict(zip(prepared.frame_ids, prepared.inverse, strict=True))
-            gradient_options["head_gradient_indices"] = torch.tensor(
+            positions = prepared.positions
+            head_gradient_indices = torch.tensor(
                 [positions[frame] for frame in gradient_frame_ids],
                 device=self.device,
                 dtype=torch.long,
             )
-        # Regular detached tensors support the trainable decoder's backward pass.
-        with (
-            torch.inference_mode(False),
-            torch.no_grad(),
-            torch.autocast(
-                device_type=self.device.type,
-                dtype=self._network_dtype(),
-                enabled=self.device.type == "cuda",
-            ),
-        ):
-            features, _ = self.frame_encoding_cache.encode(
-                frame_ids, images, self.model.encode_images
-            )
-        return self._run_network(
-            images,
-            enable_grad=enable_grad,
-            image_features=features,
-            started=started,
-            **gradient_options,
-        )
-
-    def _run_network(
-        self,
-        images,
-        *,
-        enable_grad=False,
-        image_features=None,
-        started=None,
-        head_gradient_indices=None,
-    ) -> NetworkOutput:
-        import torch
-
-        batched = images if images.ndim == 5 else images.unsqueeze(0)
-        if started is None:
-            started = start_inference_timer(self.device)
         with (
             torch.inference_mode(mode=not enable_grad),
             torch.autocast(
@@ -208,9 +167,10 @@ class Pi3Adapter(ChunkAdapter):
                 enabled=self.device.type == "cuda",
             ),
         ):
+            features = prepared.encode(images, self.model.encode_images)
             prediction = self.model(
-                batched,
-                image_features=image_features,
+                images.unsqueeze(0),
+                image_features=features,
                 head_gradient_indices=head_gradient_indices,
                 ttu_grad_pruning=enable_grad,
                 return_world_points=False,

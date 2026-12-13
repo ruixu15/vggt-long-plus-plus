@@ -8,7 +8,7 @@ import numpy as np
 
 @dataclass(frozen=True)
 class LoopCandidate:
-    """One SALAD proposal, ordered as later frame then earlier."""
+    """A SALAD match from the current frame A to an earlier frame B."""
 
     frame_a: int
     frame_b: int
@@ -16,7 +16,7 @@ class LoopCandidate:
 
 
 class LoopIndex:
-    """Retrieve top-k matches from temporally eligible published images."""
+    """Retrieve the top-k earlier frames outside the temporal exclusion interval."""
 
     def __init__(self, config):
         self.top_k = int(config.get("top_k", 5))
@@ -44,8 +44,8 @@ class LoopIndex:
             first = bisect_right(bounds, 0)
             if first == len(frames):
                 continue
-            # Search a shared prefix. Overfetch by the eligibility span so that
-            # filtering still retains the top-k for each frame's own history.
+            # Each query has a different cutoff in the shared search range.
+            # Fetch enough neighbors for the earliest cutoff to retain its top k.
             end = bounds[-1]
             depth = min(end, self.top_k + end - bounds[first])
             params = faiss.SearchParameters(sel=faiss.IDSelectorRange(0, end))
@@ -91,7 +91,7 @@ class LoopContext:
 
 
 class LoopSelector:
-    """Propose matched context pairs and suppress verified nearby loops."""
+    """Select loop candidates and suppress matches near accepted window pairs."""
 
     def __init__(self, config):
         self.chord_arc_threshold = float(config.get("chord_arc_threshold", 0.85))
@@ -106,7 +106,7 @@ class LoopSelector:
         return (-candidate.similarity, candidate.frame_a, candidate.frame_b)
 
     def observe(self, window, candidates, centers):
-        """Screen the current trajectory at one representative per local context."""
+        """Apply the chord-to-arc test to the best match per past window."""
         self.windows.append(window)
         self.ends.append(window.end_exclusive)
         current = len(self.windows) - 1
@@ -142,7 +142,7 @@ class LoopSelector:
         return tuple(selected)
 
     def redundant(self, context):
-        """Called in causal order by the single backend worker."""
+        """Check both window IDs against recently accepted loops."""
         self.recent = [
             previous
             for previous in self.recent
@@ -160,23 +160,12 @@ class LoopSelector:
 class SaladLoopDetector:
     """Retrieve causal image matches from an incremental SALAD index."""
 
-    def __init__(self, config, image_paths):
+    def __init__(self, config, frames):
         from vggt_long_plus_plus.models.retrieval.encoder import SaladEncoder
 
-        self.image_paths = image_paths
         self.index = LoopIndex(config["detector"])
-        self.encoder = SaladEncoder(config["detector"])
-        self.loaded = False
+        self.encoder = SaladEncoder(config["detector"], frames)
 
     def observe(self, frame_ids, inference_lock):
-        if not self.loaded:
-            with inference_lock:
-                self.encoder.load_model()
-            self.loaded = True
-        descriptors = self.encoder.extract_descriptors(
-            [self.image_paths[f] for f in frame_ids], inference_lock
-        )
+        descriptors = self.encoder.extract_descriptors(frame_ids, inference_lock)
         return self.index.append(frame_ids, descriptors.numpy())
-
-    def close(self):
-        self.encoder.close()

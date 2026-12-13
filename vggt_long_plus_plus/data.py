@@ -34,9 +34,6 @@ class ImageSequence:
     def frame_path(self, frame):
         return self.image_paths[frame]
 
-    def image_paths_for(self, frames):
-        return [str(self.image_paths[f]) for f in frames]
-
 
 def benchmark_images(benchmark, root, sequence):
     root = Path(root)

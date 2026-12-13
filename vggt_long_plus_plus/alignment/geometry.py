@@ -26,13 +26,12 @@ class MapWindow:
 
 @dataclass(frozen=True)
 class GeometrySnapshot:
-    revision: int
     world: np.ndarray
     centers: np.ndarray
 
 
 class GeometryAlignment:
-    """Own alignment state on the graph thread; inference supplies camera packets."""
+    """Maintain window transforms and camera calibration on the graph thread."""
 
     def __init__(self, windows, owners, config):
         self.windows, self.owners = windows, owners
@@ -40,15 +39,16 @@ class GeometryAlignment:
         self.calibration = CalibrationGraph() if alignment.get("calibration") else None
         self.local, self.camera_poses, self.transforms = {}, {}, {}
         self.registrations = {}
-        self.affine, self.world = {}, {}
+        self.affine = {}
+        self.world = np.empty((len(windows), 4, 4))
+        self._centers = np.empty((len(windows), 3))
         self._world_updates = {}
         self.pending_calibration, self.pending_windows = set(), set()
         self._calibration_global_pending = False
-        self.update_count = 0
 
     @staticmethod
     def prepare_local(window, output, adjacent=None):
-        """Detach the small packet that crosses from inference to the graph worker."""
+        """Copy local camera estimates for the graph worker."""
         return MapWindow(
             CalibratedChunk.from_output(("local", window.chunk_id), output),
             {
@@ -104,17 +104,15 @@ class GeometryAlignment:
 
     def snapshot(self):
         """Capture one committed map revision on the graph thread."""
-        world = np.stack([self.world[w] for w in range(len(self.local))])
-        centers = np.stack(
-            [self.camera_poses[w][0, :3, 3] for w in range(len(self.local))]
-        )
-        centers = np.einsum("wij,wj->wi", world[:, :3, :3], centers) + world[:, :3, 3]
+        count = len(self.local)
+        world = self.world[:count].copy()
+        centers = self._centers[:count].copy()
         world.setflags(write=False)
         centers.setflags(write=False)
-        return GeometrySnapshot(self.update_count, world, centers)
+        return GeometrySnapshot(world, centers)
 
     def take_world_updates(self):
-        """Return transforms updated since the graph worker last published the map."""
+        """Collect and clear pending window transforms."""
         changes, self._world_updates = self._world_updates, {}
         return changes
 
@@ -151,13 +149,17 @@ class GeometryAlignment:
                 self._calibration_global_pending = False
         for w in sorted(active):
             self.world[w] = self.transforms[w].matrix @ self.affine[w]
-            self._world_updates[w] = self.world[w]
+            matrix = self.world[w]
+            self._centers[w] = (
+                np.einsum("ij,j->i", matrix[:3, :3], self.camera_poses[w][0, :3, 3])
+                + matrix[:3, 3]
+            )
+            self._world_updates[w] = matrix
         self.pending_calibration.clear()
         self.pending_windows.clear()
-        self.update_count += 1
 
     def publish(self, sequence, output):
-        """Export the current map and return its final rigid camera poses."""
+        """Write aligned cameras and the camera-to-world trajectory in frame order."""
         poses, intrinsics = {}, {}
         for w, packet in self.local.items():
             for frame in packet.calibration.frame_ids:
@@ -174,7 +176,7 @@ class GeometryAlignment:
             poses=matrices,
             normalized_intrinsics=np.stack([intrinsics[f] for f in frame_ids]),
             owners=[self.owners[f] for f in frame_ids],
-            chunk_to_world=np.stack([self.world[w] for w in range(len(self.local))]),
+            chunk_to_world=self.world[: len(self.local)],
         )
         np.savetxt(
             output / "trajectory.txt",
