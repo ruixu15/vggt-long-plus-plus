@@ -5,4 +5,8 @@ alignment:
   scale:
     prior_weight: 0.3333333333333333
 online_adaptation:
-  enabled: false
+  activation_checkpoint: true
+  optimizer:
+    learning_rate: 0.1
+    weight_decay: 0.5
+    eps: 0.001

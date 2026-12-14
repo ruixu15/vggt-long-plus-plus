@@ -2,31 +2,31 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import torch
+
 from .chunk_adapter import ChunkAdapter, NetworkOutput, intrinsics_from_points
-from .inference import PreparedInference, finish_inference_timer, start_inference_timer
+from .frozen_linear import cache_frozen_linears
+from .inference import finish_inference_timer, start_inference_timer
+from .lora import install_pi3_lora
 
 
 class Pi3Adapter(ChunkAdapter):
     """Pi3 joint reconstruction with frozen weights and sequence LoRA."""
 
     patch_size = 14
+    metric = False
 
     def __init__(self, config: dict, image_provider) -> None:
         super().__init__(config, image_provider)
-        self.head_checkpoint = bool(
-            config.get("online_adaptation", {}).get("head_checkpoint", False)
-        )
+        self.head_checkpoint = config["online_adaptation"]["head_checkpoint"]
         self._load_model(Path(config["model"]["weights"]))
 
     def _load_model(self, weights: Path) -> None:
-        import torch
         from safetensors import safe_open
 
         from vggt_long_plus_plus.models.pi3.models.pi3 import Pi3
 
         weights = weights.expanduser()
-        # Every parameter/buffer is supplied by the checkpoint. Build only the
-        # module structure instead of allocating and randomizing discarded data.
         with torch.device("meta"):
             self.model = Pi3()
 
@@ -37,7 +37,6 @@ class Pi3Adapter(ChunkAdapter):
 
         self.model = self.model.float().eval()
         self.model.requires_grad_(False)
-        from .frozen_linear import cache_frozen_linears
 
         autocast_modules = {
             "encoder",
@@ -46,9 +45,7 @@ class Pi3Adapter(ChunkAdapter):
             "conf_decoder",
             "camera_decoder",
         }
-        # Retain CPU storage before module.to replaces parameter data. The large
-        # frozen linears need only their autocast copies on the GPU; FP32 heads
-        # and normalization parameters keep their ordinary device placement.
+        # Keep FP32 master weights on the CPU for autocast projections.
         masters = {
             id(layer): (
                 layer.weight.detach(),
@@ -62,102 +59,22 @@ class Pi3Adapter(ChunkAdapter):
         self.model.to(self.device)
         cache_frozen_linears(self.model, self._network_dtype(), masters=masters)
 
-    def forward_pair_prepared_for_update(
-        self,
-        prepared_a: PreparedInference,
-        prepared_b: PreparedInference,
-        *,
-        gradient_frame_ids=(),
-    ):
-        """Forward two local chunks with one shared trainable state."""
-
-        import torch
-
-        shared = tuple(sorted(set(prepared_a.frame_ids) & set(prepared_b.frame_ids)))
-
-        def gradient_options(prepared):
-            if not self.head_checkpoint:
-                return {}
-            selected = set(shared) | (set(gradient_frame_ids) & set(prepared.frame_ids))
-            return {"gradient_frame_ids": tuple(sorted(selected))}
-
-        images_a = prepared_a.images.to(
-            self.device, non_blocking=prepared_a.images.is_pinned()
-        )
-        images_b = prepared_b.images.to(
-            self.device, non_blocking=prepared_b.images.is_pinned()
-        )
-        network_a = self._run_network(
-            prepared_a,
-            images_a,
-            enable_grad=True,
-            **gradient_options(prepared_a),
+    def install_adaptation(self, config):
+        settings = config["online_adaptation"]
+        return install_pi3_lora(
+            self.model,
+            settings["lora"],
+            seed=int(config["system"]["seed"]),
+            checkpoint_decoder=settings["activation_checkpoint"],
         )
 
-        with torch.no_grad():
-            output_a = self._build_output(prepared_a, network_a)
-
-        network_b = self._run_network(
-            prepared_b,
-            images_b,
-            enable_grad=True,
-            **gradient_options(prepared_b),
-        )
-        with torch.no_grad():
-            output_b = self._build_output(prepared_b, network_b)
-
-        prediction_a = self._restore_update_prediction(
-            network_a.prediction, prepared_a.inverse
-        )
-        prediction_b = self._restore_update_prediction(
-            network_b.prediction, prepared_b.inverse
-        )
-        prediction_a["frame_ids"] = tuple(prepared_a.frame_ids)
-        prediction_b["frame_ids"] = tuple(prepared_b.frame_ids)
-        del images_a, images_b, network_a, network_b
-        return prediction_a, prediction_b, output_a, output_b
-
-    @staticmethod
-    def _restore_update_prediction(prediction, inverse):
-        import torch
-
-        from .consistency import prediction_depth
-
-        indices = torch.as_tensor(
-            inverse,
-            device=prediction["local_points"].device,
-            dtype=torch.long,
-        )
-        restored = {
-            name: prediction[name].index_select(1, indices)
-            for name in ("camera_poses", "intrinsics")
-        }
-        depth = prediction_depth(prediction["local_points"])
-        restored["depth_units"] = depth["depth_units"].index_select(1, indices)
-        restored["image_size"] = depth["image_size"]
-        restored["point_confidence"] = prediction["point_confidence"].index_select(
-            1, indices
-        )
-        return restored
-
-    def _run_network(
-        self,
-        prepared,
-        images,
-        *,
-        enable_grad=False,
-        gradient_frame_ids=None,
-    ) -> NetworkOutput:
-        import torch
-
+    def _run_network(self, prepared, images, gradient_indices=None) -> NetworkOutput:
         started = start_inference_timer(self.device)
+        enable_grad = gradient_indices is not None
         head_gradient_indices = None
-        if gradient_frame_ids is not None:
-            positions = prepared.positions
+        if enable_grad and self.head_checkpoint:
             head_gradient_indices = torch.tensor(
-                [positions[frame] for frame in gradient_frame_ids],
-                device=self.device,
-                dtype=torch.long,
+                gradient_indices, device=self.device, dtype=torch.long
             )
         with (
             torch.inference_mode(mode=not enable_grad),
@@ -186,8 +103,6 @@ class Pi3Adapter(ChunkAdapter):
         return NetworkOutput(prediction, wall_time)
 
     def _network_dtype(self):
-        import torch
-
         if self.device.type != "cuda":
             return torch.float32
         major, _ = torch.cuda.get_device_capability(self.device)

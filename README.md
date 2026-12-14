@@ -33,8 +33,9 @@
 
 ### Updates
 
+- `[15 Dec 2026]` Extended camera-guided online adaptation to π⁴, achieving a mean ATE RMSE of **7.00 m** across all 11 KITTI Odometry sequences. [Results](docs/pi4/README.md#evaluation)
 - `[13 Dec 2026]` Optimized streaming reconstruction. VGGT-Long++ with online adaptation now runs at **31.53 FPS** on KITTI Odometry.
-- `[08 Dec 2026]` Added optional π⁴ support, achieving the lowest mean ATE RMSE among the compared methods on KITTI Odometry (**6.33 m**, excluding sequence 01). [Setup and results](docs/pi4/README.md)
+- `[08 Dec 2026]` Added support for π⁴. [Setup and usage](docs/pi4/README.md#setup)
 
 ## 1. Environment Setup
 
@@ -191,7 +192,7 @@ vggt-long-plus-plus eval dense 7scenes --sequence heads_seq-01 \
 
 ## Acknowledgements
 
-Our project builds upon [VGGT-Long](https://github.com/DengKaiCQ/VGGT-Long) and [π³](https://github.com/yyfz/Pi3). We sincerely thank the authors for their excellent work and open-source contributions.
+We thank the authors of [VGGT-Long](https://github.com/DengKaiCQ/VGGT-Long), [π³](https://github.com/yyfz/Pi3), and [π⁴](https://github.com/yyfz/Pi4) for sharing their work.
 
 ## Citation
 

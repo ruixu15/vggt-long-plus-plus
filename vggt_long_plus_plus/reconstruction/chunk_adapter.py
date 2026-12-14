@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from contextlib import ExitStack
 from dataclasses import dataclass
 
 import numpy as np
@@ -9,13 +10,13 @@ from PIL import Image
 
 from vggt_long_plus_plus.geometry.sim3 import Sim3
 
+from .consistency import CameraPrediction, prediction_depth
 from .inference import (
     PreparedInference,
     input_order,
     patch_grid,
     resize_image_batch,
 )
-from .lora import inference_weight_context
 from .output import ReconstructionOutput
 
 
@@ -38,9 +39,11 @@ def intrinsics_from_points(points):
 
 class ChunkAdapter(ABC):
     patch_size: int
+    metric: bool
 
     def __init__(self, config, frames):
         self.frames = frames
+        self.corrections = ()
         self.device = torch.device(config["system"].get("device", "cuda"))
         model = config["model"]
         self.image_width = int(model.get("image_width", 504))
@@ -50,7 +53,11 @@ class ChunkAdapter(ABC):
         self._frame_order_seed = int(config["system"].get("seed", 0))
 
     @abstractmethod
-    def _run_network(self, prepared, images) -> NetworkOutput:
+    def install_adaptation(self, config):
+        """Install and return the trainable sequence corrections."""
+
+    @abstractmethod
+    def _run_network(self, prepared, images, gradient_indices=None) -> NetworkOutput:
         """Predict geometry in the chunk coordinate frame."""
 
     def prepare_input(
@@ -87,20 +94,38 @@ class ChunkAdapter(ABC):
 
     def infer_context(self, prepared, lock, snapshot):
         """Use the weights captured for the batch that triggered this window."""
-        with (
-            lock,
-            inference_weight_context(
-                self, use_adapted_weights=snapshot is not None, snapshot=snapshot
-            ),
-        ):
+        with lock, ExitStack() as stack:
+            for i, layer in enumerate(self.corrections):
+                weights = snapshot[i] if snapshot is not None else ()
+                stack.enter_context(layer.use_snapshot(weights))
             return self.forward_prepared(prepared)
 
-    @torch.no_grad()
-    def forward_prepared(self, prepared: PreparedInference) -> ReconstructionOutput:
+    def _predict(self, prepared, gradient_indices=None):
         images = prepared.images.to(
             self.device, non_blocking=prepared.images.is_pinned()
         )
-        return self._build_output(prepared, self._run_network(prepared, images))
+        return self._run_network(prepared, images, gradient_indices)
+
+    def forward_for_update(self, prepared, gradient_frames):
+        """Keep camera gradients for the pair loss and publish detached geometry."""
+        positions = prepared.positions
+        indices = [positions[f] for f in sorted(gradient_frames) if f in positions]
+        network = self._predict(prepared, indices)
+        output = self._build_output(prepared, network)
+        prediction = network.prediction
+        cameras = CameraPrediction(
+            positions=positions,
+            image_size=output.image_size,
+            camera_poses=prediction["camera_poses"],
+            intrinsics=prediction["intrinsics"],
+            depth_units=prediction_depth(prediction["local_points"][..., 2]),
+            confidence=prediction["point_confidence"],
+        )
+        return cameras, output
+
+    @torch.inference_mode()
+    def forward_prepared(self, prepared: PreparedInference) -> ReconstructionOutput:
+        return self._build_output(prepared, self._predict(prepared))
 
     @staticmethod
     def _build_output(

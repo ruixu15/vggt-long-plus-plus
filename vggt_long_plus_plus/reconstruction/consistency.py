@@ -2,40 +2,35 @@
 
 from __future__ import annotations
 
-from vggt_long_plus_plus.reconstruction.relative_motion import huber, relative_pose
+from dataclasses import dataclass
+
+import torch
+from torch.nn import functional
+
+from .relative_motion import huber, relative_pose
 
 
-def frame_indices(frame_ids, overlap):
-    positions = {frame_id: index for index, frame_id in enumerate(frame_ids)}
-    return [positions[frame_id] for frame_id in overlap]
+@dataclass(frozen=True)
+class CameraPrediction:
+    """Camera estimates with detached depth statistics and confidence."""
+
+    positions: dict[int, int]
+    image_size: tuple[int, int]
+    camera_poses: torch.Tensor
+    intrinsics: torch.Tensor
+    depth_units: torch.Tensor
+    confidence: torch.Tensor
 
 
-def prediction_depth(local_points):
-    """Compact, detached depth statistics shared by both online adaptation objectives."""
-    import torch
-
-    depth = local_points[..., 2].detach().float()
+def prediction_depth(depth):
+    """Return each frame's median positive depth, detached from the graph."""
+    depth = depth.detach().float()
     valid = torch.isfinite(depth) & (depth > 0.0)
     depth = torch.where(valid, depth, torch.nan).flatten(2)
-    return {
-        "depth_units": depth.nanquantile(0.5, dim=-1),
-        "image_size": tuple(local_points.shape[-3:-1]),
-    }
+    return depth.nanquantile(0.5, dim=-1)
 
 
-def pose_consistency(
-    poses_a,
-    poses_b,
-    scene_scale_a,
-    scene_scale_b,
-    motion_threshold: float,
-    epsilon: float,
-):
-    import torch
-    import torch.nn.functional as functional
-
-    rotation_a, translation_a = relative_pose(poses_a)
-    rotation_b, translation_b = relative_pose(poses_b)
+def rotation_angle(rotation_a, rotation_b):
     rotation_error = rotation_a.transpose(-1, -2) @ rotation_b
     cosine = (rotation_error.diagonal(dim1=-2, dim2=-1).sum(dim=-1) - 1.0) / 2.0
     sine = 0.5 * torch.linalg.vector_norm(
@@ -49,11 +44,10 @@ def pose_consistency(
         ),
         dim=-1,
     )
-    rotation_loss = torch.atan2(sine, cosine).mean()
+    return torch.atan2(sine, cosine).mean()
 
-    # Per-context depth units preserve independent Sim(3) gauge invariance.
-    translation_a = translation_a / scene_scale_a.detach().reshape(-1, 1, 1)
-    translation_b = translation_b / scene_scale_b.detach().reshape(-1, 1, 1)
+
+def direction_loss(translation_a, translation_b, motion_threshold, epsilon):
     norm_a = torch.linalg.vector_norm(translation_a.detach(), dim=-1)
     norm_b = torch.linalg.vector_norm(translation_b.detach(), dim=-1)
     tau = max(motion_threshold, epsilon)
@@ -66,13 +60,41 @@ def pose_consistency(
     cosine_translation = functional.cosine_similarity(
         translation_a, translation_b, dim=-1, eps=epsilon
     ).clamp(-1.0, 1.0)
-    translation_loss = (gate * (1.0 - cosine_translation)).mean()
-    return rotation_loss, translation_loss
+    return (gate * (1.0 - cosine_translation)).mean()
+
+
+def metric_translation(a, b, depth_a, depth_b, motion_threshold, epsilon):
+    """Compare metric baselines when both contexts observe parallax."""
+
+    def confidence(t, depth):
+        energy = t.detach().square().sum(-1)
+        return energy / (energy + (motion_threshold * depth).square()).clamp_min(
+            epsilon**2
+        )
+
+    weight = confidence(a, depth_a) * confidence(b, depth_b)
+    energy = (a.square() + b.square()).sum(-1)
+    residual = (a - b).square().sum(-1)
+    return (weight * residual / energy.clamp_min(epsilon**2)).mean()
+
+
+def ray_features(k, height, width):
+    """Mean and per-axis standard deviation of pinhole rays at unit depth."""
+    size = k.new_tensor((width, height))
+    focal = k[..., :2, :2].diagonal(dim1=-2, dim2=-1)
+    mean = ((size - 1) / 2 - k[..., :2, 2]) / focal
+    spread = ((size.square() - 1) / 12).sqrt() / focal
+    return torch.cat((mean, spread), dim=-1)
+
+
+def ray_huber(residual, delta):
+    """Apply Huber to each frame's RMS ray displacement at unit depth."""
+    squared = residual.square().sum(-1)
+    radius = squared.clamp_min(delta**2).sqrt()
+    return torch.where(squared <= delta**2, squared, delta * (2 * radius - delta))
 
 
 def intrinsic_features(intrinsics, height: int, width: int):
-    import torch
-
     return torch.stack(
         (
             torch.log(intrinsics[..., 0, 0] / width),
@@ -84,44 +106,43 @@ def intrinsic_features(intrinsics, height: int, width: int):
     )
 
 
-def consistency_loss(prediction_a, prediction_b, overlap, loss_config):
-    """Gauge-invariant shared-frame residuals under two current chunks."""
-    frame_ids_a = prediction_a["frame_ids"]
-    frame_ids_b = prediction_b["frame_ids"]
-    indices_a = frame_indices(frame_ids_a, overlap)
-    indices_b = frame_indices(frame_ids_b, overlap)
+def consistency_loss(
+    a: CameraPrediction, b: CameraPrediction, overlap, config, *, metric
+):
+    """Align relative motion and calibration across both views of each shared frame."""
+    i = [a.positions[f] for f in overlap]
+    j = [b.positions[f] for f in overlap]
+    first, second = torch.triu_indices(
+        len(overlap), len(overlap), offset=1, device=a.camera_poses.device
+    )
+    ra, ta = relative_pose(a.camera_poses[:, i], first, second, metric=metric)
+    rb, tb = relative_pose(b.camera_poses[:, j], first, second, metric=metric)
+    depth_a = a.depth_units[:, i].nanquantile(0.5, dim=1, keepdim=True)
+    depth_b = b.depth_units[:, j].nanquantile(0.5, dim=1, keepdim=True)
+    threshold = float(config["translation_motion_threshold"])
+    epsilon = float(config["epsilon"])
+    if metric:
+        translation = metric_translation(ta, tb, depth_a, depth_b, threshold, epsilon)
+    else:
+        translation = direction_loss(
+            ta / depth_a[..., None], tb / depth_b[..., None], threshold, epsilon
+        )
+    loss = float(config["lambda_rotation"]) * rotation_angle(ra, rb)
+    loss = loss + float(config["lambda_translation"]) * translation
 
-    poses_a = prediction_a["camera_poses"][:, indices_a]
-    poses_b = prediction_b["camera_poses"][:, indices_b]
-    intrinsics_a = prediction_a["intrinsics"][:, indices_a]
-    intrinsics_b = prediction_b["intrinsics"][:, indices_b]
-    scene_scale_a = prediction_a["depth_units"][:, indices_a].nanquantile(0.5, dim=1)
-    scene_scale_b = prediction_b["depth_units"][:, indices_b].nanquantile(0.5, dim=1)
-    epsilon = float(loss_config.get("epsilon", 1.0e-6))
-    motion_threshold = float(loss_config.get("translation_motion_threshold", 0.02))
-    rotation_loss, translation_loss = pose_consistency(
-        poses_a,
-        poses_b,
-        scene_scale_a,
-        scene_scale_b,
-        motion_threshold,
-        epsilon,
+    weight = float(config["lambda_intrinsic"])
+    if not weight:
+        return loss
+    delta = float(config["intrinsic_huber_delta"])
+    features = ray_features if metric else intrinsic_features
+    residual = features(a.intrinsics[:, i], *a.image_size) - features(
+        b.intrinsics[:, j], *b.image_size
     )
-    features_a = intrinsic_features(intrinsics_a, *prediction_a["image_size"])
-    features_b = intrinsic_features(intrinsics_b, *prediction_b["image_size"])
-    intrinsic_delta = float(loss_config.get("intrinsic_huber_delta", 0.05))
-    intrinsic_components = huber(features_a - features_b, intrinsic_delta).mean(
-        dim=(0, 1)
-    )
-    loss_fx, loss_fy, loss_cx, loss_cy = intrinsic_components.unbind()
-    lambda_rotation = float(loss_config.get("lambda_rotation", 1.0))
-    lambda_translation = float(loss_config.get("lambda_translation", 0.1))
-    lambda_f = float(loss_config.get("lambda_f", 1.0))
-    lambda_c = float(loss_config.get("lambda_c", 1.0))
-    lambda_intrinsic = float(loss_config.get("lambda_intrinsic", 0.25))
-    intrinsic_loss = lambda_f * (loss_fx + loss_fy) + lambda_c * (loss_cx + loss_cy)
-    return (
-        lambda_rotation * rotation_loss
-        + lambda_translation * translation_loss
-        + lambda_intrinsic * intrinsic_loss
-    )
+    if metric:
+        calibration = ray_huber(residual, delta).mean()
+    else:
+        fx, fy, cx, cy = huber(residual, delta).mean(dim=(0, 1)).unbind()
+        calibration = float(config["lambda_f"]) * (fx + fy) + float(
+            config["lambda_c"]
+        ) * (cx + cy)
+    return loss + weight * calibration

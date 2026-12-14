@@ -94,8 +94,8 @@ class LoopSelector:
     """Select loop candidates and suppress matches near accepted window pairs."""
 
     def __init__(self, config):
-        self.chord_arc_threshold = float(config.get("chord_arc_threshold", 0.85))
-        self.radius = int(config.get("nms_chunk_radius", 2))
+        self.chord_arc_threshold = float(config["chord_arc_threshold"])
+        self.radius = int(config["nms_chunk_radius"])
         self.windows = []
         self.ends = []
         self.recent = []

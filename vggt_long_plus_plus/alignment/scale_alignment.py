@@ -25,8 +25,8 @@ from vggt_long_plus_plus.graph.scale_graph import (
     ScaleFactorGraph,
     relative_scale_edge,
 )
+from vggt_long_plus_plus.reconstruction.corrections import WeightSnapshot
 from vggt_long_plus_plus.reconstruction.frame_encoding_cache import FrameEncodingCache
-from vggt_long_plus_plus.reconstruction.lora import LoRASnapshot
 
 from .depth import (
     LocalObservations,
@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class KeyframeTask:
     window: KeyframeChunk
-    lora_snapshot: LoRASnapshot | None = None
+    weights: WeightSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -118,7 +118,7 @@ class ScaleGraphAlignment:
             cache=self.encoding_cache,
             retain_ids=retained_ids,
         )
-        output = adapter.infer_context(prepared, inference_lock, task.lora_snapshot)
+        output = adapter.infer_context(prepared, inference_lock, task.weights)
         scale_cfg = self.config.get("alignment", {}).get("scale", {})
         scale_maps = output.depth
         use_depth_confidence = bool(

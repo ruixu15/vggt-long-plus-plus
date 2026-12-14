@@ -6,7 +6,7 @@ import torch
 from torch.nn import functional
 from torch.nn.utils.rnn import pad_sequence
 
-from vggt_long_plus_plus.reconstruction.relative_motion import huber
+from .relative_motion import huber
 
 
 def _skew(vector):
@@ -29,15 +29,7 @@ def sampson_residual(
     scene_scale,
     motion_threshold,
 ):
-    """Symmetric first-order image displacement, in image-diagonal units.
-
-    Both epipolar-line gradients normalize the signed residual. Exchanging
-    the two images preserves its robust loss and camera-parameter gradients.
-
-    Poses are camera-to-world. A detached baseline/depth ratio suppresses the
-    undefined epipolar observation at coincident cameras. It is invariant to
-    each reconstruction's global Sim(3). Poses and intrinsics define the residual.
-    """
+    """Sampson distance in image-diagonal units and depth-normalized motion reliability."""
     height, width = image_size
     diagonal = (height**2 + width**2) ** 0.5
     image_frame = intrinsic_a.new_tensor(
@@ -101,20 +93,17 @@ def _context_epipolar_terms(
     confidence_threshold_ratio=None,
 ):
     """Per-edge pixel means and support counts in one reconstruction gauge."""
-    poses = prediction["camera_poses"][0].float()
-    height, width = prediction["image_size"]
-    scene_scale = prediction["depth_units"].nanquantile(0.5, dim=1)[0]
+    poses = prediction.camera_poses[0].float()
+    height, width = prediction.image_size
+    scene_scale = prediction.depth_units.nanquantile(0.5, dim=1)[0]
     first, second, sources, targets = zip(*correspondences, strict=True)
     frames = sorted(set(first) | set(second))
-    prediction_positions = {
-        frame: index for index, frame in enumerate(prediction["frame_ids"])
-    }
     selected = torch.tensor(
-        [prediction_positions[frame] for frame in frames], device=poses.device
+        [prediction.positions[frame] for frame in frames], device=poses.device
     )
     positions = {frame: index for index, frame in enumerate(frames)}
     poses = poses[selected]
-    intrinsics = prediction["intrinsics"][0, selected].float()
+    intrinsics = prediction.intrinsics[0, selected].float()
     i = torch.tensor([positions[frame] for frame in first], device=poses.device)
     j = torch.tensor([positions[frame] for frame in second], device=poses.device)
     source = pad_sequence(sources, batch_first=True)
@@ -134,14 +123,12 @@ def _context_epipolar_terms(
     )
     if confidence_threshold_ratio is not None:
         # Only observed frames need a full-image confidence median.
-        confidence = prediction["point_confidence"][0, selected].detach().float()
+        confidence = prediction.confidence[0, selected].detach().float()
         medians = confidence.flatten(1).quantile(0.5, dim=-1)
         threshold = confidence_threshold_ratio * torch.minimum(medians[i], medians[j])
         accepted &= (_sample(confidence, source, i) > threshold[:, None]) & (
             _sample(confidence, target, j) > threshold[:, None]
         )
-    # Masked reductions keep counts on the GPU; boolean indexing would force
-    # a synchronization per edge to discover a dynamically sized tensor.
     terms = reliability[:, None] * huber(
         error, pixel_delta / (height**2 + width**2) ** 0.5
     )
@@ -151,20 +138,15 @@ def _context_epipolar_terms(
 
 
 def image_epipolar_loss(predictions, correspondences, **options):
-    """Average pixels per edge, contexts per image pair, then observed image pairs.
-
-    Shared image pairs constrain both predictions with one total edge weight.
-    Empty contexts and edges contribute neither a residual nor a denominator.
-    Baseline reliability stays in the numerator so weak motion remains weak.
-    """
-    zero = predictions[0]["camera_poses"].float().reshape(-1)[:0].sum()
+    """Average over supported windows per image pair, then over distinct pairs."""
+    zero = predictions[0].camera_poses.float().reshape(-1)[:0].sum()
     matches = [match for match in correspondences if len(match[2])]
     if not matches:
         return zero
     totals = zero.expand(len(matches))
     chunks = zero.detach().new_zeros(len(matches))
     for prediction in predictions:
-        frames = set(prediction["frame_ids"])
+        frames = prediction.positions
         indices = [
             i for i, (a, b, _, _) in enumerate(matches) if a in frames and b in frames
         ]

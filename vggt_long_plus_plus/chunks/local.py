@@ -57,6 +57,10 @@ class LocalReconstructor:
         self.store = store
         self.inference_lock = inference_lock
         self.adaptation = adaptation
+        self.capture_weights = adaptation is not None and (
+            config["keyframe_chunk"]["use_adapted_weights"]
+            or config["loop_chunk"]["use_adapted_weights"]
+        )
         self.encoding_cache = FrameEncodingCache()
         self.size = config["local_chunk"]["chunk_size"]
         self.ff_enabled = config["alignment"]["scale"]["local_local"]["enabled"]
@@ -87,7 +91,7 @@ class LocalReconstructor:
             else:
                 outputs = (self.adapter.forward_prepared(inputs[0]),)
             # Capture this batch's weights before the next local update.
-            weights = self.adaptation.lora_state.snapshot() if self.adaptation else None
+            weights = self.adaptation.snapshot() if self.capture_weights else None
         return windows, outputs, weights
 
     def _outputs(self, windows):

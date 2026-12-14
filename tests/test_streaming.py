@@ -181,13 +181,21 @@ class SchedulingTest(unittest.TestCase):
         tuner = SimpleNamespace(
             adapt_pair=adapt,
             prepare_image_matches=lambda *_: (),
-            lora_state=SimpleNamespace(snapshot=lambda: len(updates)),
+            snapshot=lambda: len(updates),
         )
         local = LocalReconstructor(adapter, None, load_config(), Lock(), tuner)
         packets = list(local._outputs(windows))
         self.assertEqual([p[3] for p in packets], [1, 1, 2, 2, 2])
         self.assertEqual([p[1] for p in packets], [w.frame_ids for w in windows])
         self.assertEqual([p[2] for p in packets], [True, True, True, True, False])
+
+        config = load_config()
+        config["keyframe_chunk"]["use_adapted_weights"] = False
+        config["loop_chunk"]["use_adapted_weights"] = False
+        tuner.snapshot = Mock()
+        local = LocalReconstructor(adapter, None, config, Lock(), tuner)
+        self.assertTrue(all(p[3] is None for p in local._outputs(windows)))
+        tuner.snapshot.assert_not_called()
 
     def test_preparation_error_reaches_caller(self):
         adapter = Mock()

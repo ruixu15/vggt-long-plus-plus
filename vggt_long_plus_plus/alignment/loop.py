@@ -26,12 +26,12 @@ from vggt_long_plus_plus.geometry.sim3 import Sim3
 from vggt_long_plus_plus.graph.depth_graph import RegionalDepthGraph
 from vggt_long_plus_plus.graph.factor_graph import FactorGraph
 from vggt_long_plus_plus.graph.scale_graph import ScaleEdge, relative_scale_edge
+from vggt_long_plus_plus.reconstruction.corrections import WeightSnapshot
 from vggt_long_plus_plus.reconstruction.image_matching import (
     load_gray_image,
     mutual_sift_matches,
     relative_rotation_from_matches,
 )
-from vggt_long_plus_plus.reconstruction.lora import LoRASnapshot
 
 from .depth import LocalObservations, local_depth_edges
 from .pose_graph import build_pose_graph, pose_optimizer
@@ -59,7 +59,7 @@ class LoopTask:
     window: LoopContext
     trigger_local_chunk: int
     geometry: LoopGeometry
-    lora_snapshot: LoRASnapshot | None = None
+    weights: WeightSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -94,11 +94,9 @@ class LoopAlignment:
         self.map_alignment = map_alignment
         self.observation_chunk_ids = observation_chunk_ids
         self.image_features = image_features
-        detector_cfg = config.get("loop_chunk", {}).get("detector", {})
+        detector_cfg = config["loop_chunk"]["detector"]
         self.selector = LoopSelector(detector_cfg)
-        self.rotation_threshold_deg = float(
-            detector_cfg.get("rotation_threshold_deg", 90.0)
-        )
+        self.rotation_threshold_deg = float(detector_cfg["rotation_threshold_deg"])
 
     def retrieve(self, frame_ids, inference_lock):
         if self.detector is None:
@@ -187,7 +185,7 @@ class LoopAlignment:
             prepared = adapter.prepare_input(
                 range(len(loop.frame_ids)), 0, source_ids=loop.frame_ids
             )
-            output = adapter.infer_context(prepared, inference_lock, task.lora_snapshot)
+            output = adapter.infer_context(prepared, inference_lock, task.weights)
             observations = pending.result()
 
         constraint = self._constraint_from_output(
