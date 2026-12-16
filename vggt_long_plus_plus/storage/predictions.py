@@ -12,7 +12,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 import numpy as np
 
 from vggt_long_plus_plus.geometry.depth_alignment import DepthLayers
-from vggt_long_plus_plus.geometry.pinhole import PinholeCamera, depth_map
+from vggt_long_plus_plus.geometry.pinhole import DepthMap
 
 
 @dataclass(frozen=True)
@@ -20,8 +20,8 @@ class PointMapSample:
     points: np.ndarray
     flat_indices: np.ndarray
     image_size: tuple[int, int]
-    layer_ids: np.ndarray | None = None
-    center: np.ndarray | None = None
+    layer_ids: np.ndarray
+    center: np.ndarray
 
 
 def _read_metadata(path):
@@ -47,11 +47,13 @@ class PredictionStore:
             values = getattr(output, name)
             np.save(target / f"{name}.npy", np.stack([values[f] for f in ids]))
         for name in ("depth", "depth_confidence"):
-            self._save_archive(target / f"{name}.npz", getattr(output, name), ids, name)
+            self._save_archive(target / f"{name}.npz", getattr(output, name))
         (target / "metadata.json").write_text(
             json.dumps({"frame_ids": ids, "image_size": list(output.image_size)})
         )
 
+        if output.motion is not None:
+            self._save_archive(target / "motion.npz", output.motion, ZIP_DEFLATED)
         if layers is not None:
             self._save_depth_alignment(chunk_id, layers)
         # The mapper reads the latest window from memory and older ones from disk.
@@ -59,6 +61,13 @@ class PredictionStore:
 
     def load_window_metadata(self, chunk_id):
         return self._metadata(self.window_dir(chunk_id) / "metadata.json")
+
+    def load_motion(self, chunk_id, *fields):
+        recent = self._latest
+        if recent is not None and recent[0] == chunk_id:
+            return tuple(recent[1].motion[k] for k in fields)
+        with np.load(self.window_dir(chunk_id) / "motion.npz") as data:
+            return tuple(data[k] for k in fields)
 
     def load_field(self, chunk_id, field, frame_ids=None):
         ids = self.load_window_metadata(chunk_id)["frame_ids"]
@@ -78,8 +87,7 @@ class PredictionStore:
         self._save_archive(
             target / "depth_labels.npz",
             {frame: item.labels for frame, item in frames.items()},
-            list(frames),
-            "depth_labels",
+            ZIP_DEFLATED,
         )
         self.save_depth_log_scales(
             chunk_id, {frame: item.log_scales for frame, item in frames.items()}
@@ -92,7 +100,7 @@ class PredictionStore:
         with NamedTemporaryFile(dir=target, delete=False) as handle:
             staged = Path(handle.name)
         try:
-            self._save_archive(staged, values, list(values), "depth_log_scales")
+            self._save_archive(staged, values)
             staged.replace(target / "depth_log_scales.npz")
         finally:
             staged.unlink(missing_ok=True)
@@ -113,6 +121,19 @@ class PredictionStore:
         labels = self._load_archive(target / "depth_labels.npz", frame_ids)
         return {frame: DepthLayers(labels[frame], scales[frame]) for frame in frame_ids}
 
+    def load_geometry(self, chunk_id, frames):
+        if not frames:
+            return {}
+        depth, intrinsics, poses = (
+            self.load_field(chunk_id, name, frames)
+            for name in ("depth", "intrinsics", "local_poses")
+        )
+        layers = self.load_depth_layers(chunk_id, frames)
+        return {
+            f: DepthMap(depth[f], intrinsics[f], poses[f], layers.get(f))
+            for f in frames
+        }
+
     def sample_point_map(
         self,
         chunk_id,
@@ -121,70 +142,64 @@ class PredictionStore:
         confidence_threshold_ratio,
         sample_ratio,
         rng=None,
-        filter_confidence=True,
         apply_depth_alignment=True,
+        static_only=False,
     ):
-        # Corrected samples use the depth solver's latest coefficients on disk.
         recent = self._latest
         if not apply_depth_alignment and recent is not None and recent[0] == chunk_id:
             _, output, layers = recent
-            depth, intrinsics, poses = (
-                output.depth,
-                output.intrinsics,
-                output.local_poses,
-            )
+            maps = {
+                f: DepthMap(
+                    output.depth[f],
+                    output.intrinsics[f],
+                    output.local_poses[f],
+                    layers.get(f),
+                )
+                for f in frame_ids
+            }
             confidence = output.depth_confidence
         else:
-            depth, intrinsics, poses = (
-                self.load_field(chunk_id, name, frame_ids)
-                for name in ("depth", "intrinsics", "local_poses")
-            )
-            confidence = (
-                self.load_field(chunk_id, "depth_confidence", frame_ids)
-                if filter_confidence
-                else {}
-            )
-            layers = self.load_depth_layers(chunk_id, frame_ids)
+            maps = self.load_geometry(chunk_id, frame_ids)
+            confidence = self.load_field(chunk_id, "depth_confidence", frame_ids)
+        if static_only:
+            ids, masks = self.load_motion(chunk_id, "frames", "dynamic")
+            moving = dict(zip(ids, masks, strict=True))
         samples = {}
-        for frame in frame_ids:
-            z = depth_map(depth[frame])
-            camera = PinholeCamera(intrinsics[frame], poses[frame])
-            valid = camera.validity(z).ravel()
-            if filter_confidence:
-                values = confidence[frame].ravel()
-                finite = np.isfinite(values)
-                median = np.median(values[finite]) if np.any(finite) else np.inf
-                valid &= (
-                    finite
-                    & (values >= confidence_threshold_ratio * median)
-                    & (values > 1e-5)
-                )
+        for frame, view in maps.items():
+            values = confidence[frame].ravel()
+            finite = np.isfinite(values)
+            median = np.median(values[finite]) if np.any(finite) else np.inf
+            valid = view.validity().ravel()
+            valid &= (
+                finite
+                & (values >= confidence_threshold_ratio * median)
+                & (values > 1e-5)
+            )
+            if static_only:
+                valid[moving[frame].ravel()] = False
             indices = np.flatnonzero(valid)
             if sample_ratio < 1:
                 indices = rng.choice(
                     indices, int(len(indices) * sample_ratio), replace=False
                 )
-            points = camera.world_points(z, flat_indices=indices)
-            labels = np.zeros(len(indices), dtype=np.int32)
-            center = poses[frame][:3, 3]
-            if frame in layers:
-                layer = layers[frame]
-                labels = layer.labels.ravel()[indices]
-                if apply_depth_alignment:
-                    points = center + np.exp(layer.log_scales[labels])[:, None] * (
-                        points - center
-                    )
-            samples[frame] = PointMapSample(points, indices, z.shape, labels, center)
+            labels = (
+                view.layer.labels.ravel()[indices]
+                if view.layer
+                else np.zeros(len(indices), np.int32)
+            )
+            points = view.world_points(indices, corrected=apply_depth_alignment)
+            samples[frame] = PointMapSample(
+                points, indices, view.depth.shape, labels, view.center
+            )
         return samples
 
     @staticmethod
-    def _save_archive(path, values, frame_ids, field):
-        compression = ZIP_DEFLATED if field == "depth_labels" else ZIP_STORED
+    def _save_archive(path, values, compression=ZIP_STORED):
         with ZipFile(path, "w", compression=compression, compresslevel=1) as archive:
-            for frame in frame_ids:
-                with archive.open(f"{frame}.npy", "w", force_zip64=True) as handle:
+            for key, value in values.items():
+                with archive.open(f"{key}.npy", "w", force_zip64=True) as handle:
                     np.lib.format.write_array(
-                        handle, np.asarray(values[frame]), allow_pickle=False
+                        handle, np.asarray(value), allow_pickle=False
                     )
 
     @staticmethod

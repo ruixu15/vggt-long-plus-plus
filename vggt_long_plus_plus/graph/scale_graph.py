@@ -8,10 +8,9 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import lsmr, spsolve
 from scipy.special import huber
 
-from vggt_long_plus_plus.geometry.scale_measurement import (
-    FrameScaleRatio,
-    window_log_scale_ratio,
-)
+from vggt_long_plus_plus.geometry.scale_measurement import window_log_scale_ratio
+
+from . import OptimizationResult
 
 ScaleNodeKey = tuple[str, int]
 
@@ -23,20 +22,7 @@ class ScaleEdge:
     node_a: ScaleNodeKey
     node_b: ScaleNodeKey
     log_ratio: float
-    frame_ratios: tuple[FrameScaleRatio, ...]
-    semantic_type: str
-
-    @property
-    def frame_ids(self) -> tuple[int, ...]:
-        return tuple(item.frame_id for item in self.frame_ratios)
-
-
-@dataclass(frozen=True)
-class ScaleOptimizationResult:
-    cost_before: float
-    cost_after: float
-    iterations: int
-    converged: bool
+    frame_ids: tuple[int, ...]
 
 
 def relative_scale_edge(
@@ -44,25 +30,18 @@ def relative_scale_edge(
     node_b: ScaleNodeKey,
     values_a: Mapping[int, np.ndarray],
     values_b: Mapping[int, np.ndarray],
-    semantic_type: str,
     confidence: tuple[Mapping[int, np.ndarray], Mapping[int, np.ndarray]] | None = None,
     confidence_threshold_ratio: float = 0.1,
 ) -> ScaleEdge:
     """Build a unit-weight scale edge using pixel and frame medians."""
 
-    median, frame_ratios = window_log_scale_ratio(
+    median, frame_ids = window_log_scale_ratio(
         values_a,
         values_b,
         confidence=confidence,
         confidence_threshold_ratio=confidence_threshold_ratio,
     )
-    return ScaleEdge(
-        node_a,
-        node_b,
-        median,
-        frame_ratios,
-        semantic_type,
-    )
+    return ScaleEdge(node_a, node_b, median, frame_ids)
 
 
 class ScaleFactorGraph:
@@ -189,7 +168,7 @@ class ScaleFactorGraph:
         values, _ = self._solve(initial, fixed, edges)
         return values
 
-    def optimize(self) -> ScaleOptimizationResult:
+    def optimize(self) -> OptimizationResult:
         values, result = self._solve(self.values, self._fixed_scales(), self.edges)
         for key, value in values.items():
             self._set_value(key, value)
@@ -209,7 +188,7 @@ class ScaleFactorGraph:
         ]
 
         if not variable_keys:
-            return dict(fixed), ScaleOptimizationResult(0.0, 0.0, 0, True)
+            return dict(fixed), OptimizationResult(0.0, 0.0, 0, True)
 
         offsets = {key: index for index, key in enumerate(variable_keys)}
         n_vars = len(variable_keys)
@@ -278,7 +257,7 @@ class ScaleFactorGraph:
 
         values = dict(fixed)
         values.update(zip(variable_keys, map(float, state), strict=True))
-        return values, ScaleOptimizationResult(
+        return values, OptimizationResult(
             cost_before,
             float(base_weights @ huber(delta, residual)),
             completed_iterations,

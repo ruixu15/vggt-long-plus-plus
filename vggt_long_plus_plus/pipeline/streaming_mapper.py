@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from threading import Condition
 
-from vggt_long_plus_plus.graph.depth_graph import RegionalDepthGraph
+from vggt_long_plus_plus.graph.depth_graph import DepthSnapshot, DepthSolver
 from vggt_long_plus_plus.storage.streaming_map import (
     MapBlockWriter,
     StreamingMapReader,
@@ -15,25 +15,18 @@ from vggt_long_plus_plus.storage.streaming_map import (
 
 
 @dataclass(frozen=True)
-class _DepthUpdate:
-    graph: RegionalDepthGraph
-    scales: dict
-
-
-@dataclass(frozen=True)
 class _MapUpdate:
     transforms: dict
-    depth: _DepthUpdate | None
+    depth: DepthSnapshot | None
     request_id: int
 
 
 class StreamingMapper:
-    def __init__(self, artifacts, windows, owners, depth_graph):
+    def __init__(self, artifacts, windows):
         self.artifacts = artifacts
         self.store = artifacts.store
-        self.windows, self.owners = windows, owners
-        self.producer_graph = depth_graph
-        self.solver = RegionalDepthGraph() if depth_graph is not None else None
+        self.windows = windows
+        self.solver = DepthSolver()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mapping")
         self.condition = Condition()
         self.pending = None
@@ -50,18 +43,12 @@ class StreamingMapper:
         artifacts.streaming_map = StreamingMapReader(self.path)
         self.worker = self.executor.submit(self._run)
 
-    def submit(self, transforms, *, graph=None, scales=None):
+    def submit(self, transforms, *, depth=None):
         with self.condition:
             if self.finished:
                 self.worker.result()
-                raise RuntimeError("Cannot publish to a closed mapper")
-            depth = (
-                _DepthUpdate(graph, scales.copy())
-                if graph is not None
-                else self.pending.depth
-                if self.pending is not None
-                else None
-            )
+            if depth is None and self.pending is not None:
+                depth = self.pending.depth
             self.request_id += 1
             # Merge pending updates by keeping the latest transform per chunk.
             changes = self.pending.transforms if self.pending is not None else {}
@@ -93,7 +80,7 @@ class StreamingMapper:
 
     def _new_geometry(self, window):
         cfg = self.artifacts.config["mapping"]
-        frames = [f for f in window.frame_ids if self.owners[f] == window.chunk_id]
+        frames = window.owned_ids
         samples = self.store.sample_point_map(
             window.chunk_id,
             frames,
@@ -101,6 +88,7 @@ class StreamingMapper:
             sample_ratio=float(cfg["sample_ratio"]),
             rng=self.artifacts.rng,
             apply_depth_alignment=False,
+            static_only=self.artifacts.config["model"].get("motion", False),
         )
         colors = list(
             self.artifacts.frames.map(
@@ -113,9 +101,7 @@ class StreamingMapper:
         corrections = {}
         window_count = max(self.next_window, max(update.transforms, default=-1) + 1)
         if update.depth is not None:
-            depth = update.depth
-            self.solver.adopt_observations(depth.graph)
-            corrections = self.solver.solve(depth.scales)
+            corrections = self.solver.solve(update.depth)
             for window, values in corrections.items():
                 self.store.save_depth_log_scales(window, values)
 
@@ -148,9 +134,6 @@ class StreamingMapper:
             self.condition.notify()
         try:
             self.worker.result()
-            if self.producer_graph is not None:
-                self.producer_graph.last_solution = self.solver.last_solution
-                self.producer_graph._solved_scales = self.solver._solved_scales
         finally:
             self.executor.shutdown(wait=True)
 

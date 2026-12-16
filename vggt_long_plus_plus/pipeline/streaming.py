@@ -19,13 +19,9 @@ from vggt_long_plus_plus.alignment.scale_alignment import (
 from vggt_long_plus_plus.chunks.keyframe_chunk import KeyframeChunk
 from vggt_long_plus_plus.chunks.keyframes import KeyframeSelector
 from vggt_long_plus_plus.chunks.local import LocalReconstructor
-from vggt_long_plus_plus.chunks.local_chunk import group_frames_by_owner
 from vggt_long_plus_plus.geometry.angular_parallax import (
     angular_parallax_score,
     camera_points_from_depth,
-)
-from vggt_long_plus_plus.geometry.scale_measurement import (
-    get_scale_confidence_threshold_ratio,
 )
 from vggt_long_plus_plus.geometry.sim3 import Sim3
 from vggt_long_plus_plus.reconstruction.online_adaptation import CameraGuidedAdaptation
@@ -46,28 +42,22 @@ class StreamingPipeline:
         config,
         backend: ScaleGraphAlignment,
         windows,
-        owners,
         observation_chunk_ids,
         image_features,
+        selector: KeyframeSelector,
     ):
         self.config = config
         self.backend = backend
         self.windows = windows
-        self.owner_frames = group_frames_by_owner(owners)
         self.observation_chunk_ids = observation_chunk_ids
         self.image_features = image_features
         self.inference_lock = Lock()
         self.next_retrieval = None
-        self.depth_confidence_threshold_ratio = get_scale_confidence_threshold_ratio(
-            config
-        )
-        cfg = config["keyframe_chunk"]
-        self.selector = KeyframeSelector(
-            chunk_size=cfg["chunk_size"],
-            overlap=cfg["chunk_overlap"],
-            angular_parallax_threshold=cfg["angular_parallax_threshold"],
-        )
-        self.use_keyframe_weights = cfg["use_adapted_weights"]
+        self.depth_confidence_threshold_ratio = config["alignment"][
+            "confidence_threshold_ratio"
+        ]
+        self.selector = selector
+        self.use_keyframe_weights = config["keyframe_chunk"]["use_adapted_weights"]
         self.use_loop_weights = config["loop_chunk"]["use_adapted_weights"]
         self.keyframe_forwards = 0
         self.last_keyframe_geometry = None
@@ -83,7 +73,11 @@ class StreamingPipeline:
                 adapter, self.config, image_features=self.image_features
             )
         local = LocalReconstructor(
-            adapter, self.backend.store, self.config, self.inference_lock, adaptation
+            adapter,
+            self.backend.store,
+            self.config,
+            self.inference_lock,
+            adaptation,
         )
         # The graph worker shuts down last to commit pending inference results.
         try:
@@ -193,7 +187,7 @@ class StreamingPipeline:
             self._submit_backend(self.backend.infer, task, self.observation_chunk_ids)
 
     def _select_keyframes(self, window, output, window_transform):
-        for frame_id in self.owner_frames[window.chunk_id]:
+        for frame_id in window.owned_ids:
             pose = window_transform.compose(
                 Sim3.from_matrix(output.local_poses[frame_id])
             )

@@ -36,12 +36,9 @@ class LocalObservations:
         return {frame: values[frame] for frame in frame_ids}
 
 
-def resize_frame_map(value, image_size, *, order=1):
-    """Match image-resize pixel centers; use nearest neighbors for layer IDs."""
-    array = np.asarray(value)
-    if array.ndim == 3 and array.shape[-1] == 1:
-        array = array[..., 0]
-    if image_size is None or array.shape == tuple(image_size):
+def resize_frame_map(array, image_size, *, order=1):
+    """Match pixel centers and use nearest neighbors for layer IDs."""
+    if array.shape == image_size:
         return array
     height, width = image_size
     return zoom(
@@ -54,18 +51,15 @@ def resize_frame_map(value, image_size, *, order=1):
 
 
 def resize_maps(values, image_size):
-    if image_size is None:
-        return values
     return {
         frame: resize_frame_map(value, image_size) for frame, value in values.items()
     }
 
 
-def resize_layer_depth(value, layers, image_size):
-    depth = resize_frame_map(value, None)
-    if image_size is None or depth.shape == tuple(image_size):
+def resize_layer_depth(depth, layers, image_size):
+    if depth.shape == image_size:
         return depth
-    # Interpolate only supported depth; rejected neighbors contribute no mass.
+    # Normalize by the interpolation mass of valid neighbors.
     valid = layers.labels > 0
     mass = resize_frame_map(valid.astype(np.float32), image_size)
     total = resize_frame_map(np.where(valid, depth, 0), image_size)

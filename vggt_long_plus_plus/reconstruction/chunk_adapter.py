@@ -44,13 +44,11 @@ class ChunkAdapter(ABC):
     def __init__(self, config, frames):
         self.frames = frames
         self.corrections = ()
-        self.device = torch.device(config["system"].get("device", "cuda"))
+        self.device = torch.device(config["system"]["device"])
         model = config["model"]
-        self.image_width = int(model.get("image_width", 504))
-        self.frame_order_mode = str(
-            model.get("frame_order_mode", "random_shuffle")
-        ).lower()
-        self._frame_order_seed = int(config["system"].get("seed", 0))
+        self.image_width = int(model["image_width"])
+        self.frame_order_mode = model["frame_order_mode"].lower()
+        self._frame_order_seed = int(config["system"]["seed"])
 
     @abstractmethod
     def install_adaptation(self, config):
@@ -69,6 +67,7 @@ class ChunkAdapter(ABC):
         input_width=None,
         cache=None,
         retain_ids=(),
+        owned_ids=(),
     ):
         # Loop contexts label their concatenated windows with local slot IDs.
         ids = tuple(frame_ids)
@@ -89,7 +88,7 @@ class ChunkAdapter(ABC):
         if self.device.type == "cuda":
             images = images.pin_memory()
         return PreparedInference(
-            ids, anchor_frame_id, inverse, images, cache, retain_ids
+            ids, anchor_frame_id, inverse, images, cache, retain_ids, owned_ids
         )
 
     def infer_context(self, prepared, lock, snapshot):
@@ -139,15 +138,23 @@ class ChunkAdapter(ABC):
             return {frame: values[index] for frame, index in positions.items()}
 
         poses = by_frame(prediction["camera_poses"][0])
+        intrinsics = by_frame(prediction["intrinsics"][0])
+        for frame, pose in poses.items():
+            k = intrinsics[frame]
+            if not np.isfinite(pose).all():
+                raise ValueError(f"Invalid camera pose for frame {frame}")
+            if not np.isfinite(k).all() or k[0, 0] <= 0 or k[1, 1] <= 0:
+                raise ValueError(f"Invalid camera intrinsics for frame {frame}")
+            poses[frame] = Sim3.from_matrix(pose).matrix
+
         return ReconstructionOutput(
             frame_ids=list(prepared.frame_ids),
             anchor_frame_id=prepared.anchor_frame_id,
-            local_poses={
-                frame: Sim3.from_matrix(pose).matrix for frame, pose in poses.items()
-            },
-            intrinsics=by_frame(prediction["intrinsics"][0]),
+            local_poses=poses,
+            intrinsics=intrinsics,
             depth=by_frame(prediction["local_points"][0, ..., 2]),
             depth_confidence=by_frame(prediction["point_confidence"][0]),
             wall_time_sec=network.wall_time_sec,
+            motion=prediction.get("motion"),
             image_size=tuple(prepared.images.shape[-2:]),
         )

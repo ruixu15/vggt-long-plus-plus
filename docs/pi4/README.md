@@ -1,30 +1,39 @@
 # VGGT-Long++ (π⁴)
 
-Since [π⁴](https://github.com/yyfz/Pi4) predicts geometry in metric units, VGGT-Long++ incorporates the predicted scale of each chunk as a soft prior in scale-wise graph optimization. Camera-guided online adaptation enforces consistency in both the direction and magnitude of relative translations between shared frames across overlapping chunks.
+[π⁴](https://github.com/yyfz/Pi4) predicts geometry in metric units. VGGT-Long++ uses each chunk’s predicted scale as a soft prior in the scale graph. Online adaptation encourages overlapping chunks to agree on both the direction and magnitude of relative camera translations.
+
+## Gallery
+
+<p align="center">
+  <a href="https://cdn.jsdelivr.net/gh/ruixu15/vggt-long-plus-plus@main/media/pi4/Campus-by-Day.mp4"><img src="../../assets/pi4/campus-by-day-poster.webp" width="360" alt="Play Campus by Day, 3,716 frames"></a>
+  <a href="https://cdn.jsdelivr.net/gh/ruixu15/vggt-long-plus-plus@main/media/pi4/San-Francisco.mp4"><img src="../../assets/pi4/san-francisco-poster.webp" width="360" alt="Play San Francisco, 3,996 frames"></a>
+</p>
+
+<p align="center"><em>4D reconstruction of Campus by Day (3,716 frames) and San Francisco (3,996 frames).</em></p>
 
 ## Setup
 
-This setup uses PyTorch 2.12.1 with CUDA 12.6.
+Install the π⁴ dependencies in a Python 3.12 environment and download the π⁴ and SALAD weights.
 
 ```bash
-conda create -n vggt-long-plus-plus-pi4 python=3.12 -y
-conda activate vggt-long-plus-plus-pi4
 pip install -r requirements/pi4.txt
 bash scripts/download_weights.sh pi4
 ```
 
 ## Usage
 
+The [3D configuration](../../vggt_long_plus_plus/configs/models/pi4.yaml) enables online adaptation and gradient checkpointing by default.
+
 ```bash
 vggt-long-plus-plus --images /path/to/images \
     --config configs/models/pi4.yaml --output outputs/my-sequence-pi4
 ```
 
-The [π⁴ configuration](../../vggt_long_plus_plus/configs/models/pi4.yaml) enables online adaptation and gradient checkpointing by default. [Benchmark instructions](../../README.md#4-evaluation)
+For **4D reconstruction**, use [`--config configs/models/pi4_motion.yaml`](../../vggt_long_plus_plus/configs/models/pi4_motion.yaml) to track moving points across chunks.
 
 ## Evaluation
 
-**Trajectory accuracy with uncalibrated monocular RGB.** Mean ATE RMSE (m, ↓) after one Sim(3) alignment per sequence. **Bold** and <ins>underline</ins> mark the best and second-best results per column.
+**Trajectory accuracy with uncalibrated monocular RGB.** Mean ATE RMSE (m, ↓) after one Sim(3) alignment per sequence. **Bold** and <ins>underline</ins> mark the best and second-best results per column. [Evaluation instructions](../../README.md#4-evaluation)
 
 | Method | KITTI | Oxford Spires | VBR |
 | :--- | ---: | ---: | ---: |
@@ -39,7 +48,7 @@ The [π⁴ configuration](../../vggt_long_plus_plus/configs/models/pi4.yaml) ena
 | AMB3R-SLAM (Ω) | — | 2.30 | 7.15 |
 | CLoSeR | 12.79 | 4.00 | 11.15 |
 | **VGGT-Long++ (π³)** | <ins>10.55</ins> | **1.41** | **3.59** |
-| **VGGT-Long++ (π⁴)** | **7.00** | 2.42 | <ins>6.83</ins> |
+| **VGGT-Long++ (π⁴)** | **7.21** | 2.54 | <ins>6.64</ins> |
 
 <details>
 <summary><strong>KITTI Odometry</strong> · 11 sequences</summary>
@@ -56,7 +65,7 @@ The [π⁴ configuration](../../vggt_long_plus_plus/configs/models/pi4.yaml) ena
 | AMB3R-SLAM | 3.67 | 55.91 | 31.55 | 4.80 | 2.04 | <ins>2.68</ins> | 3.33 | 1.73 | 23.56 | 9.03 | <ins>5.96</ins> | 13.11 |
 | CLoSeR | 6.58 | 41.80 | 28.38 | 4.88 | 1.82 | 6.58 | 4.77 | 4.87 | 26.51 | <ins>5.64</ins> | 8.83 | 12.79 |
 | **VGGT-Long++&nbsp;(π³)** | 4.50 | 34.14 | <ins>20.04</ins> | **1.49** | **0.50** | 3.09 | 3.91 | 3.32 | 22.39 | 12.09 | 10.53 | <ins>10.55</ins> |
-| **VGGT-Long++&nbsp;(π⁴)** | <ins>2.85</ins> | **15.74** | **15.09** | 4.76 | 2.04 | **2.51** | **1.50** | **1.40** | 17.94 | 9.15 | **4.03** | **7.00** |
+| **VGGT-Long++&nbsp;(π⁴)** | <ins>2.89</ins> | **17.86** | **14.99** | 4.77 | 2.08 | **2.41** | **1.59** | **1.41** | 18.04 | 9.19 | **4.04** | **7.21** |
 
 </details>
 
@@ -72,11 +81,11 @@ KC = Keble College · OQ = Observatory Quarter · CC = Christ Church · BL = Bod
 | HorizonStream&nbsp;+&nbsp;LC | 5.79 | 6.47 | 1.25 | 6.24 | 6.33 | 5.30 | 10.69 | 0.47 | 25.35 | 11.41 | 7.93 |
 | ABot-Recon&nbsp;+&nbsp;LC | 4.24 | 1.70 | 2.04 | 4.44 | 4.60 | 4.40 | 3.07 | 0.85 | 9.03 | 5.76 | 4.02 |
 | SURE-Map&nbsp;+&nbsp;LC | — | — | — | — | — | — | — | — | — | — | 4.63 |
-| AMB3R-SLAM | 2.14 | 0.69 | 0.89 | 2.40 | <ins>2.62</ins> | <ins>3.11</ins> | <ins>1.37</ins> | **0.14** | 1.97 | 4.64 | <ins>2.00</ins> |
+| AMB3R-SLAM | 2.14 | <ins>0.69</ins> | 0.89 | 2.40 | <ins>2.62</ins> | <ins>3.11</ins> | <ins>1.37</ins> | **0.14** | 1.97 | 4.64 | <ins>2.00</ins> |
 | AMB3R-SLAM&nbsp;(Ω) | 2.07 | **0.50** | **0.24** | **1.81** | 4.91 | 4.45 | **1.09** | <ins>0.19</ins> | **1.27** | 6.45 | 2.30 |
 | CLoSeR | 3.12 | 2.92 | 1.40 | 3.89 | 5.45 | 5.79 | 2.30 | 1.12 | 8.02 | 5.95 | 4.00 |
-| **VGGT-Long++&nbsp;(π³)** | **1.09** | 0.73 | <ins>0.64</ins> | <ins>1.88</ins> | **1.44** | **1.81** | 1.45 | 0.20 | 1.99 | **2.86** | **1.41** |
-| **VGGT-Long++&nbsp;(π⁴)** | 2.85 | <ins>0.64</ins> | 0.67 | 2.87 | 3.09 | 4.35 | 3.53 | 0.26 | <ins>1.80</ins> | <ins>4.14</ins> | 2.42 |
+| **VGGT-Long++&nbsp;(π³)** | **1.09** | 0.73 | 0.64 | <ins>1.88</ins> | **1.44** | **1.81** | 1.45 | 0.20 | 1.99 | **2.86** | **1.41** |
+| **VGGT-Long++&nbsp;(π⁴)** | 2.94 | 0.82 | <ins>0.47</ins> | 2.84 | 4.02 | 4.40 | 3.66 | 0.31 | <ins>1.95</ins> | <ins>3.97</ins> | 2.54 |
 
 </details>
 
@@ -94,12 +103,16 @@ KC = Keble College · OQ = Observatory Quarter · CC = Christ Church · BL = Bod
 | AMB3R-SLAM&nbsp;(Ω) | <ins>2.52</ins> | 26.43 | 3.72 | <ins>3.95</ins> | <ins>5.10</ins> | <ins>2.66</ins> | **5.66** | 7.15 |
 | CLoSeR | 14.23 | <ins>7.43</ins> | <ins>3.71</ins> | 9.78 | 13.04 | 12.92 | 16.93 | 11.15 |
 | **VGGT-Long++&nbsp;(π³)** | **2.40** | **3.07** | **2.57** | **3.36** | **2.98** | 2.94 | <ins>7.84</ins> | **3.59** |
-| **VGGT-Long++&nbsp;(π⁴)** | 3.97 | 8.71 | 4.65 | 5.05 | 5.72 | 4.50 | 15.23 | <ins>6.83</ins> |
+| **VGGT-Long++&nbsp;(π⁴)** | 3.39 | 8.69 | 4.62 | 5.11 | 5.27 | 4.17 | 15.24 | <ins>6.64</ins> |
 
 </details>
 
-Reference results are from [our paper](https://arxiv.org/abs/2611.41137).
+The π⁴ results use the 3D configuration. All other results are from [our paper](https://arxiv.org/abs/2611.41137).
 
 ## Acknowledgements
 
-We thank Zhijian Qiao for the initial π⁴ integration and metric-scale prior in [PR #1](https://github.com/ruixu15/vggt-long-plus-plus/pull/1).
+We thank the authors of [π⁴](https://github.com/yyfz/Pi4) for sharing their code and pretrained weights. Early versions of the π⁴ inference adapter and metric-scale prior were contributed in [PR #1](https://github.com/ruixu15/vggt-long-plus-plus/pull/1).
+
+## License
+
+This project is licensed under the [VGGT License](../../LICENSE.txt). The [π⁴ code and weights](https://github.com/yyfz/Pi4#license) and other [third-party components](../../licenses/README.md) retain their respective licenses.

@@ -64,8 +64,7 @@ class Raster:
         n = len(xyz)
         keys = np.empty(n, dtype=np.int64)
         for i in range(0, n, 1_000_000):
-            # The Oxford source coordinates are float32. All backends use those
-            # same coordinates for both visibility and the reference cell.
+            # Use the source precision for visibility and cell assignment.
             keys[i : i + 1_000_000] = keys_from_points(
                 np.asarray(xyz[i : i + 1_000_000], dtype=np.float32), TILE
             )
@@ -126,8 +125,7 @@ def front_surface(buffer, calibrated):
     depth = (buffer >> np.uint64(32)).astype(np.uint32).view(np.float32)
     depth[~hit] = np.inf
     padded = np.pad(depth, 1, constant_values=np.inf)
-    # Discard a far hit bracketed by closer returns on opposite sides. Keep normal
-    # one-sided silhouettes. A genuine subpixel opening can also be excluded.
+    # Discard far hits bracketed by closer returns on opposite sides.
     surround = np.minimum(
         np.maximum(padded[1:-1, :-2], padded[1:-1, 2:]),
         np.maximum(padded[:-2, 1:-1], padded[2:, 1:-1]),

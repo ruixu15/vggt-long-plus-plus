@@ -3,6 +3,8 @@
 
 class KeyframeSelector:
     def __init__(self, *, chunk_size, overlap, angular_parallax_threshold):
+        if not 0 <= overlap < chunk_size:
+            raise ValueError("keyframe_chunk requires 0 <= chunk_overlap < chunk_size")
         self.chunk_size = chunk_size
         self.overlap = overlap
         self.threshold = angular_parallax_threshold

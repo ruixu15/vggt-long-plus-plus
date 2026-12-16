@@ -1,1 +1,3 @@
+--find-links https://download.pytorch.org/whl/cu126/torch/
+torch==2.12.1+cu126
 -e .[reconstruction]

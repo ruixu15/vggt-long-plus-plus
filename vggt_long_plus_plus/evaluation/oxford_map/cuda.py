@@ -1,4 +1,4 @@
-"""Optional CuPy backend. The core and the CPU implementation never import CUDA."""
+"""CuPy kernels for Oxford map evaluation."""
 
 from functools import lru_cache
 from pathlib import Path

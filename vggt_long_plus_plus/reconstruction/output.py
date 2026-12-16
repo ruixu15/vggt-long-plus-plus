@@ -17,6 +17,7 @@ class ReconstructionOutput:
     depth_confidence: dict[int, np.ndarray]
     wall_time_sec: float = 0.0
     image_size: tuple[int, int] | None = None
+    motion: dict[str, np.ndarray] | None = None
 
     def retain(self, frame_ids):
         """Copy selected observations, preserving this window's anchor and gauge."""
@@ -31,4 +32,5 @@ class ReconstructionOutput:
             intrinsics=select(self.intrinsics),
             depth=select(self.depth),
             depth_confidence=select(self.depth_confidence),
+            motion=None,
         )

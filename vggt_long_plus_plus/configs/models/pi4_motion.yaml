@@ -1,0 +1,3 @@
+extends: pi4.yaml
+model:
+  motion: true

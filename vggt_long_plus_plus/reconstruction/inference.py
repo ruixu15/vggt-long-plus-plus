@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 import torch
@@ -18,8 +19,9 @@ class PreparedInference:
     images: torch.Tensor
     cache: FrameEncodingCache | None = None
     retain_ids: tuple[int, ...] = ()
+    owned_ids: tuple[int, ...] = ()
 
-    @property
+    @cached_property
     def positions(self):
         return dict(zip(self.frame_ids, self.inverse, strict=True))
 
@@ -28,6 +30,14 @@ class PreparedInference:
         if self.cache is None:
             return encoder(images)
         return self.cache.encode(images, encoder, self.positions, self.retain_ids)
+
+
+def cast_frozen_linears(blocks, dtype):
+    """Store frozen projections in their autocast compute dtype."""
+    for block in blocks:
+        for layer in block.modules():
+            if isinstance(layer, torch.nn.Linear):
+                layer.to(dtype=dtype)
 
 
 def resize_image_batch(images, target_width: int, patch_size: int = 14):

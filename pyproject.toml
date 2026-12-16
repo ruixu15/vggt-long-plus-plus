@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vggt-long-plus-plus"
 version = "0.1.0"
-description = "Streaming 3D reconstruction of long monocular sequences"
+description = "Streaming 3D and 4D reconstruction of long monocular sequences"
 keywords = [
-    "VGGT-Long++", "VGGT Long Plus Plus", "3D reconstruction",
+    "VGGT-Long++", "VGGT Long Plus Plus", "3D reconstruction", "4D reconstruction",
     "monocular video", "camera pose estimation", "online adaptation",
 ]
 readme = "README.md"

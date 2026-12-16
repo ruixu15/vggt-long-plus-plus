@@ -33,13 +33,6 @@ def camera_points_from_depth(
     confidence: np.ndarray,
     confidence_threshold_ratio: float = 0.1,
 ) -> np.ndarray:
-    depth = np.asarray(depth, dtype=np.float32)
-    confidence = np.asarray(confidence, dtype=np.float32)
-    if depth.ndim == 3 and depth.shape[-1] == 1:
-        depth = depth[..., 0]
-    if confidence.ndim == 3 and confidence.shape[-1] == 1:
-        confidence = confidence[..., 0]
-
     valid = (
         np.isfinite(depth)
         & (depth > 0.0)

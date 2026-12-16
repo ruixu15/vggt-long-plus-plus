@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -21,13 +20,6 @@ class ImageMatchingConfig:
     confidence_threshold_ratio: float = 0.75
 
 
-@dataclass(frozen=True)
-class PreparedImageMatches:
-    pairs: tuple[tuple[int, int], ...]
-    correspondences: tuple[tuple[int, int, np.ndarray, np.ndarray], ...]
-    wall_time_sec: float
-
-
 def gray_image(image):
     return cv2.cvtColor(
         np.rint(255 * image.permute(1, 2, 0).numpy()).astype(np.uint8),
@@ -35,7 +27,6 @@ def gray_image(image):
     )
 
 
-@torch.no_grad()
 def _detect_features(image):
     keypoints, descriptors = cv2.SIFT_create().detectAndCompute(image, None)
     points = np.float32([point.pt for point in keypoints]).reshape(-1, 2)
@@ -98,13 +89,9 @@ def mutual_sift_matches(first, second):
 
 
 def relative_rotation_from_matches(source, target, intrinsic_a, intrinsic_b):
-    """Recover camera b-to-a rotation with calibrated image rays and RANSAC.
-
-    Return the rotation and positive-depth support. Fewer than eight supported
-    correspondences leave the relative rotation unverified.
-    """
+    """Estimate the camera b-to-a rotation from calibrated correspondences."""
     if len(source) < 8:
-        return None, 0
+        return None
     intrinsic_a = np.asarray(intrinsic_a, dtype=np.float64)
     intrinsic_b = np.asarray(intrinsic_b, dtype=np.float64)
     rays = []
@@ -128,7 +115,7 @@ def relative_rotation_from_matches(source, target, intrinsic_a, intrinsic_b):
         maxIters=3000,
     )
     if essential is None or mask is None:
-        return None, 0
+        return None
     rotation, support = None, -1
     for block in np.split(essential, essential.shape[0] // 3):
         count, estimate, _, _ = cv2.recoverPose(
@@ -136,7 +123,7 @@ def relative_rotation_from_matches(source, target, intrinsic_a, intrinsic_b):
         )
         if count > support:
             rotation, support = estimate.T, count
-    return (rotation if support >= 8 else None), support
+    return rotation if support >= 8 else None
 
 
 def observation_pairs(
@@ -155,8 +142,6 @@ def observation_pairs(
         )
         if 0 <= index < len(frames)
     )
-    # Canonical unordered identities give each pair one observation, including
-    # the larger overlap of a shifted tail window.
     pairs = {}
     for first, second in chain(candidates, combinations(shared, 2)):
         pairs.setdefault(tuple(sorted((first, second))), (first, second))
@@ -164,73 +149,43 @@ def observation_pairs(
 
 
 class ImageMatcher:
-    """Mutual SIFT correspondences for test-time image observations.
-
-    Prepared images stay on the CPU at the reconstruction's input resolution.
-    Preparation shares a bounded feature cache with loop verification.
-    The update transfers the resulting pixel pairs to the prediction device.
-    """
+    """Mutual SIFT matches with epipolar verification."""
 
     def __init__(self, device, features):
-        self.device = torch.device(device)
+        self.device = device
         self.features = features
 
-    def match_images(self, images, pairs):
-        """Match endpoints with mutual ratio tests and epipolar verification."""
-        if not pairs:
-            return []
+    def prepare(self, prepared_inputs, pairs):
         frames = sorted(set(chain.from_iterable(pairs)))
-        # Feature extraction is independent per image. Keep matching/RANSAC in
-        # observation order on the caller thread to preserve its random stream.
-        with ThreadPoolExecutor(max_workers=min(4, len(frames))) as executor:
-            features = dict(
-                zip(
-                    frames,
-                    executor.map(
-                        lambda f: self.features.get(
-                            f, images[f].shape[-2:], lambda: gray_image(images[f])
-                        ),
-                        frames,
-                    ),
-                )
-            )
+
+        def extract(frame):
+            prepared = next(p for p in prepared_inputs if frame in p.positions)
+            image = prepared.images[prepared.positions[frame]]
+            return self.features.get(frame, image.shape[-2:], lambda: gray_image(image))
+
+        # Run RANSAC in observation order to preserve its random stream.
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            features = dict(zip(frames, executor.map(extract, frames), strict=True))
+
         matches = []
         for a, b in pairs:
             source, target = mutual_sift_matches(features[a], features[b])
-            if len(source) >= 8:
-                _, inliers = cv2.findFundamentalMat(
-                    source, target, cv2.FM_RANSAC, 1.0, 0.99
-                )
-                accepted = (
-                    np.zeros(len(source), bool)
-                    if inliers is None
-                    else inliers[:, 0] > 0
-                )
-                source, target = source[accepted], target[accepted]
-            else:
-                source, target = source[:0], target[:0]
-            matches.append((a, b, source, target))
+            if len(source) < 8:
+                continue
+            _, inliers = cv2.findFundamentalMat(
+                source, target, cv2.FM_RANSAC, 1.0, 0.99
+            )
+            if inliers is not None and inliers.any():
+                keep = inliers[:, 0] > 0
+                matches.append((a, b, np.stack((source[keep], target[keep]), axis=1)))
         return matches
 
-    @torch.no_grad()
-    def prepare(self, prepared_inputs, pairs) -> PreparedImageMatches:
-        """Compute image observations on the CPU for a later model update."""
-        started = time.perf_counter()
-        needed = set(chain.from_iterable(pairs))
-        images = {}
-        for prepared in prepared_inputs:
-            for frame, index in zip(prepared.frame_ids, prepared.inverse, strict=True):
-                if frame in needed:
-                    images.setdefault(frame, prepared.images[index])
-        matches = self.match_images(images, pairs)
-        return PreparedImageMatches(
-            tuple(pairs), tuple(matches), time.perf_counter() - started
-        )
-
-    @torch.no_grad()
-    def to_device(self, prepared: PreparedImageMatches):
-        correspondences = []
-        for first, second, source, target in prepared.correspondences:
-            pixels = torch.from_numpy(np.stack((source, target))).to(self.device)
-            correspondences.append((first, second, pixels[0], pixels[1]))
-        return correspondences
+    def to_device(self, matches):
+        if not matches:
+            return []
+        points = [xy for _, _, xy in matches]
+        pixels = torch.from_numpy(np.concatenate(points)).to(self.device)
+        groups = pixels.split([len(xy) for xy in points])
+        return [
+            (a, b, *xy.unbind(1)) for (a, b, _), xy in zip(matches, groups, strict=True)
+        ]

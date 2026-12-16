@@ -101,7 +101,7 @@ class CalibrationGraph:
         prior = np.array(
             [self.windows[i].key[0] == "local" for i in active], dtype=float
         )
-        # Solve increments around the current state; boundary nodes keep their values.
+        # Solve for increments with fixed boundary nodes.
         delta = spsolve(
             (incidence.T @ incidence + sparse.diags(prior)).tocsc(),
             incidence.T @ residual - prior[:, None] * self.state[active],
@@ -111,13 +111,7 @@ class CalibrationGraph:
 
 
 def calibration_affine(poses, intrinsics, correction):
-    """Lift a window's calibration correction into its common 3-D coordinates.
-
-    K_corrected^-1 K_raw maps rays to the corrected calibration. Conjugating
-    through each camera rotation and averaging gives one affine linear map
-    for the whole window, about the mean camera center. Points and cameras
-    share this transform, preserving within-window projections.
-    """
+    """Average the camera calibration transforms about the mean camera center."""
     corrected = intrinsics.copy()
     corrected[:, 0, 0] *= np.exp(correction[0])
     corrected[:, 1, 1] *= np.exp(correction[1])

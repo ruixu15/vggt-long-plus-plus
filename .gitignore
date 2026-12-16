@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 build/
 dist/
+/tests/
 /weights/
 /dataset/
 /downloads/

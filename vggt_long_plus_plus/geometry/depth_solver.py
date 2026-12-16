@@ -38,7 +38,6 @@ def _matvec(diagonal, source, target, weight, value):
 def _pcg(diagonal, source, target, weight, rhs, active, state):
     # The objective is ||sqrt(W)(Bx-d)||² + ||sqrt(area)x||².
     # Its normal matrix is diag(area + degree) minus weighted adjacency.
-    # Keep the same relative residual tolerance as the sparse CG solve.
     threshold = 1e-12 * np.dot(rhs, rhs)
     if threshold == 0:
         return np.zeros_like(state), 0
@@ -58,7 +57,6 @@ def _pcg(diagonal, source, target, weight, rhs, active, state):
             return state, 0
         projected = _matvec(diagonal, source, target, weight, direction)
         step = product / np.dot(direction, projected)
-        # Fusing vector updates avoids temporaries and repeated memory passes.
         for i in range(len(state)):
             state[i] += step * direction[i]
             residual[i] -= step * projected[i]
@@ -71,25 +69,16 @@ def _pcg(diagonal, source, target, weight, rhs, active, state):
     return state, max_iterations
 
 
-def solve_layer_corrections(areas, source, target, weight, delta, *, initial=None):
-    """Fit layer corrections; source -1 denotes a fixed boundary.
-
-    Edges supply the matrix action directly, without assembling or slicing a
-    sparse matrix. Unsupported layers stay at zero. ``initial`` is the previous
-    solution in the same layer ordering and is never modified.
-    """
+def solve_layer_corrections(areas, source, target, weight, delta):
+    """Fit log-depth offsets with source -1 marking a fixed boundary."""
     areas = np.asarray(areas, dtype=np.float64)
     source = np.asarray(source, dtype=np.intp)
     target = np.asarray(target, dtype=np.intp)
     weight = np.asarray(weight, dtype=np.float64)
     delta = np.asarray(delta, dtype=np.float64)
     diagonal, rhs, active = _system(areas, source, target, weight, delta)
-    state = (
-        np.zeros(len(areas))
-        if initial is None
-        else np.array(initial, dtype=np.float64, copy=True)
-    )
+    state = np.zeros(len(areas))
     state, status = _pcg(diagonal, source, target, weight, rhs, active, state)
     if status != 0:
         raise RuntimeError(f"Depth layer solve did not converge: {status}")
-    return state, active
+    return state

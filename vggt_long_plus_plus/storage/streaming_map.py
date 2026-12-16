@@ -58,7 +58,7 @@ def pack_geometry(samples, colors):
 
 
 class MapBlockWriter:
-    """One writer; WAL readers hold a coherent revision while updates continue."""
+    """WAL readers see a consistent revision throughout each transaction."""
 
     def __init__(self, path):
         self.connection = sqlite3.connect(path)

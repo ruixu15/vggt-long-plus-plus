@@ -5,13 +5,18 @@ from torch.nn.utils.parametrize import register_parametrization
 
 from .chunk_adapter import ChunkAdapter, NetworkOutput, intrinsics_from_points
 from .corrections import SequenceCorrection, checkpoint_block
-from .inference import finish_inference_timer, start_inference_timer
+from .inference import (
+    cast_frozen_linears,
+    finish_inference_timer,
+    start_inference_timer,
+)
+from .motion import MotionStream
+from .pi4_tracking import track
 
 
 class RegisterCorrection(SequenceCorrection):
     def __init__(self, tokens):
         super().__init__()
-        # All geometry registers share one offset.
         self.delta = torch.nn.Parameter(tokens.new_zeros(tokens.shape[-1]))
 
     def forward(self, tokens):
@@ -21,7 +26,7 @@ class RegisterCorrection(SequenceCorrection):
 
 def _enable_deterministic_padding(points):
     # Explicit border copies make the padding gradient deterministic on CUDA.
-    def border(module, inputs):
+    def border(_module, inputs):
         (x,) = inputs
         x = torch.cat((x[..., :1], x, x[..., -1:]), dim=-1)
         return (torch.cat((x[..., :1, :], x, x[..., -1:, :]), dim=-2),)
@@ -49,12 +54,17 @@ class Pi4Adapter(ChunkAdapter):
                 "Pi4 inference requires CUDA for sparse geometry refinement"
             )
         model = Pi4.from_pretrained(config["model"]["weights"])
-        del model.motion_decoder, model.tracker, model.motion_mask
+        autocast_blocks = [model.encoder, model.geometry_decoder]
+        if config["model"].get("motion"):
+            self.motion = MotionStream()
+            autocast_blocks.extend(
+                (model.motion_decoder, model.motion_mask, model.tracker)
+            )
+        else:
+            self.motion = None
+            del model.motion_decoder, model.tracker, model.motion_mask
         model.requires_grad_(False)
-        for block in (model.encoder, model.geometry_decoder):
-            for module in block.modules():
-                if isinstance(module, torch.nn.Linear):
-                    module.to(dtype=torch.bfloat16)
+        cast_frozen_linears(autocast_blocks, torch.bfloat16)
         self.model = model.to(self.device)
         self.image_mean = torch.tensor((0.485, 0.456, 0.406), device=self.device).view(
             3, 1, 1
@@ -119,6 +129,26 @@ class Pi4Adapter(ChunkAdapter):
             torch.stack(field).unsqueeze(0) for field in zip(*frames, strict=True)
         )
 
+    @torch.no_grad()
+    def _predict_motion(self, prepared, images, initial, geometry, positions):
+        model = self.model
+        frames = prepared.owned_ids
+        start = frames[0] - prepared.frame_ids[0]
+        # The next owner starts at the shared frame just past this interval.
+        order = prepared.inverse[start : start + len(frames) + 1]
+        rows = torch.tensor(order, device=images.device)
+        rgb = images[rows]
+        tokens = model.motion_decoder(initial, geometry, positions, 1, len(images))[
+            :, 5:
+        ]
+        normalized = (rgb[: len(frames)] - self.image_mean) / self.image_std
+        mask = model.motion_mask(tokens[rows[: len(frames)]], normalized).sigmoid()
+
+        def predict(seeds):
+            return track(model.tracker, tokens, images, order[0], seeds)[rows]
+
+        return self.motion.advance(frames, rgb, mask, predict)
+
     def _run_network(self, prepared, images, gradient_indices=None) -> NetworkOutput:
         from pi4.models.layers import patch_positions
 
@@ -129,8 +159,15 @@ class Pi4Adapter(ChunkAdapter):
         )
         with torch.autocast("cuda", dtype=torch.bfloat16):
             tokens = prepared.encode(images, self._encode_images)
-            geometry = self.model.geometry_decoder(tokens, positions, 1, frames)[0]
-        del tokens
+            geometry, initial = self.model.geometry_decoder(
+                tokens, positions, 1, frames
+            )
+            motion = None
+            if self.motion is not None and prepared.owned_ids:
+                motion = self._predict_motion(
+                    prepared, images, initial, geometry, positions
+                )
+        del tokens, initial
         poses = self.model.camera_head(geometry, positions).reshape(1, frames, 4, 4)
         patches = geometry[:, 5:]
         scale = self.model.metric_head(patches, positions[:, 5:], 1)[0]
@@ -139,6 +176,7 @@ class Pi4Adapter(ChunkAdapter):
         )
         poses[..., :3, 3].mul_(scale)
         prediction = dict(
+            motion=motion,
             camera_poses=poses,
             intrinsics=intrinsics,
             local_points=points.mul_(scale.detach()),

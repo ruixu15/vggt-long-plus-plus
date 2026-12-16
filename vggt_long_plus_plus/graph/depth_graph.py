@@ -22,69 +22,40 @@ class _EdgeBlock:
     log_ratio: np.ndarray
 
 
+@dataclass(frozen=True)
+class DepthSnapshot:
+    frames: dict[ContextKey, dict[int, slice]]
+    areas: tuple[np.ndarray, ...]
+    edges: dict[tuple[ContextKey, ContextKey], _EdgeBlock]
+    scales: dict[ContextKey, float]
+
+
 class RegionalDepthGraph:
-    """Relative layer observations with an area-weighted raw-shape prior."""
+    """Append region observations in window order."""
 
     def __init__(self):
-        self.frames: dict[ContextKey, dict[int, slice]] = {}
-        self._areas: list[np.ndarray] = []
+        self.frames = {}
+        self._areas = []
         self._size = 0
-        self._edges: dict[tuple[ContextKey, ContextKey], _EdgeBlock] = {}
-        self.last_solution: np.ndarray | None = None
-        self._solved_scales: dict[ContextKey, float] | None = None
-        self._linear_system = None
-        self._system_keys = None
-        self._system_blocks = ()
-        self._system_areas = ()
+        self._edges = {}
 
-    def snapshot(self):
-        """Share immutable observations, without sharing mutable solver state."""
-        result = RegionalDepthGraph()
-        result.frames = self.frames.copy()
-        result._areas = self._areas.copy()
-        result._size = self._size
-        result._edges = self._edges.copy()
-        return result
-
-    def adopt_observations(self, snapshot):
-        """Advance a worker's graph to a producer snapshot, retaining its solution."""
-        if (
-            self._size != snapshot._size
-            or len(self._areas) != len(snapshot._areas)
-            or any(a is not b for a, b in zip(self._areas, snapshot._areas))
-            or self._edges.keys() != snapshot._edges.keys()
-            or any(
-                self._edges[key] is not value for key, value in snapshot._edges.items()
-            )
-        ):
-            self._solved_scales = None
-        if self.last_solution is not None and (
-            self._size > snapshot._size
-            or any(
-                snapshot.frames.get(key) != frames
-                for key, frames in self.frames.items()
-            )
-        ):
-            self.last_solution = None
-        self.frames = snapshot.frames
-        self._areas = snapshot._areas
-        self._size = snapshot._size
-        self._edges = snapshot._edges
+    def snapshot(self, scales):
+        edges = {
+            (a, b): block
+            for (a, b), block in self._edges.items()
+            if a in scales and b in scales
+        }
+        return DepthSnapshot(self.frames.copy(), tuple(self._areas), edges, scales)
 
     def add_window(self, window: RegionFactors) -> None:
-        self._solved_scales = None
         frames = self.frames[window.key] = {}
         for frame, areas in window.frames.items():
             frames[frame] = slice(self._size, self._size + len(areas))
             self._size += len(areas)
-            areas = np.array(areas, dtype=np.float64, copy=True)
-            areas.flags.writeable = False
-            self._areas.append(areas)
+        self._areas.append(np.concatenate(tuple(window.frames.values())))
         grouped: dict[tuple[ContextKey, ContextKey], list[RegionEdge]] = {}
         for edge in window.edges:
             grouped.setdefault((edge.source[0], edge.target[0]), []).append(edge)
-        # Every edge arrives with its newest endpoint's window. Pack immutable
-        # observations once; scale changes only update a scalar per window pair.
         for key, edges in grouped.items():
             self._edges[key] = _EdgeBlock(
                 np.fromiter(
@@ -111,74 +82,64 @@ class RegionalDepthGraph:
                 ),
             )
 
-    def solve(
-        self, scales: dict[ContextKey, float]
-    ) -> dict[int, dict[int, np.ndarray]]:
-        """Return depth corrections for local chunks whose coefficients changed."""
-        scales = {key: scales[key] for key in self.frames if key in scales}
-        if scales == self._solved_scales:
-            return {}
-        areas = np.concatenate(self._areas) if self._areas else np.empty(0)
-        edges = [
-            (key, block)
-            for key, block in self._edges.items()
-            if key[0] in scales and key[1] in scales
-        ]
-        system_keys = tuple(key for key, _ in edges)
-        blocks = tuple(block for _, block in edges)
-        previous_count = len(self._system_blocks)
-        extendable = self._linear_system is not None and (
-            self._system_keys == system_keys[:previous_count]
-            and len(blocks) >= previous_count
-            and all(a is b for a, b in zip(self._system_blocks, blocks))
-            and len(self._areas) >= len(self._system_areas)
-            and all(a is b for a, b in zip(self._system_areas, self._areas))
+
+class DepthSolver:
+    """Maintain the normal equations and the last solution on the mapping worker."""
+
+    def __init__(self):
+        self.system = None
+        self.keys = ()
+        self.windows = 0
+        self.scales = None
+        self.solution = None
+
+    def _update_system(self, snapshot):
+        keys = tuple(snapshot.edges)
+        # Newly connected windows can activate earlier edges in the graph.
+        append = self.system is not None and keys[: len(self.keys)] == self.keys
+        start = self.windows if append else 0
+        added = snapshot.areas[start:]
+        blocks = [snapshot.edges[k] for k in keys[len(self.keys) if append else 0 :]]
+        if append and not added and not blocks:
+            return
+        areas = np.concatenate(added) if added else np.empty(0)
+        source = (
+            np.concatenate([b.source for b in blocks])
+            if blocks
+            else np.empty(0, np.intp)
         )
-        rebuild = not extendable
-        extend = extendable and (
-            len(areas) != len(self._linear_system.diagonal)
-            or len(blocks) != previous_count
+        target = (
+            np.concatenate([b.target for b in blocks])
+            if blocks
+            else np.empty(0, np.intp)
         )
-        if rebuild or extend:
-            added = blocks if rebuild else blocks[previous_count:]
-            source = (
-                np.concatenate([b.source for b in added])
-                if added
-                else np.empty(0, dtype=np.intp)
-            )
-            target = (
-                np.concatenate([b.target for b in added])
-                if added
-                else np.empty(0, dtype=np.intp)
-            )
-            weight = np.concatenate([b.weight for b in added]) if added else np.empty(0)
-            if rebuild:
-                self._linear_system = RegionalDepthSystem(areas, source, target, weight)
-            else:
-                self._linear_system.extend(
-                    areas[len(self._linear_system.diagonal) :], source, target, weight
-                )
-            self._system_keys, self._system_blocks = system_keys, blocks
-            self._system_areas = tuple(self._areas)
-        if edges:
-            delta = np.concatenate(
-                [block.log_ratio + scales[a] - scales[b] for (a, b), block in edges]
-            )
+        weight = np.concatenate([b.weight for b in blocks]) if blocks else np.empty(0)
+        if append:
+            self.system.extend(areas, source, target, weight)
         else:
-            delta = np.empty(0)
-        initial = (
-            None
-            if self.last_solution is None
-            else np.pad(self.last_solution, (0, len(areas) - len(self.last_solution)))
-        )
-        state = self._linear_system.solve(delta, initial)
+            self.system = RegionalDepthSystem(areas, source, target, weight)
+        self.keys = keys
+        self.windows = len(snapshot.areas)
+
+    def solve(self, snapshot: DepthSnapshot) -> dict[int, dict[int, np.ndarray]]:
+        """Return corrections for local windows whose layer scales changed."""
+        scales = snapshot.scales
+        if self.windows == len(snapshot.areas) and self.scales == scales:
+            return {}
+        self._update_system(snapshot)
+        deltas = [
+            block.log_ratio + scales[a] - scales[b]
+            for (a, b), block in snapshot.edges.items()
+        ]
+        delta = np.concatenate(deltas) if deltas else np.empty(0)
+        state = self.system.solve(delta, self.solution)
         updated = {}
-        for (kind, chunk_id), frames in self.frames.items():
+        for (kind, chunk_id), frames in snapshot.frames.items():
             if kind != "local":
                 continue
-            changed = self.last_solution is None or any(
-                section.stop > len(self.last_solution)
-                or not np.array_equal(state[section], self.last_solution[section])
+            changed = self.solution is None or any(
+                section.stop > len(self.solution)
+                or not np.array_equal(state[section], self.solution[section])
                 for section in frames.values()
             )
             if changed:
@@ -186,6 +147,6 @@ class RegionalDepthGraph:
                     frame: np.r_[0.0, state[section]]
                     for frame, section in frames.items()
                 }
-        self.last_solution = state
-        self._solved_scales = scales
+        self.solution = state
+        self.scales = scales
         return updated

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from dataclasses import dataclass
 
 
@@ -8,53 +6,45 @@ class LocalChunk:
     chunk_id: int
     start: int
     end_exclusive: int
-    frame_ids: tuple[int, ...]
     anchor_frame_id: int
+    frame_ids: tuple[int, ...]
+    owned_ids: tuple[int, ...]
+    next_overlap: tuple[int, ...]
 
 
 def build_local_chunks(
-    num_frames: int,
-    chunk_size: int = 20,
-    overlap: int = 3,
-    keep_full_size: bool = False,
+    num_frames: int, chunk_size: int = 20, overlap: int = 3
 ) -> list[LocalChunk]:
-    if num_frames <= 0:
+    if not 0 < overlap < chunk_size:
+        raise ValueError("local_chunk requires 0 < chunk_overlap < chunk_size")
+    if not num_frames:
         return []
-    stride = chunk_size - overlap
-    if keep_full_size:
-        final_start = max(0, num_frames - chunk_size)
-        starts = list(range(0, final_start + 1, stride))
-        if starts[-1] != final_start:
-            # Append the full tail window while preserving each regular stride.
-            starts.append(final_start)
-    else:
-        starts = range(0, num_frames, stride)
+    last = max(0, num_frames - chunk_size)
+    starts = [*range(0, last, chunk_size - overlap), last]
     windows = []
-    for start in starts:
+    first = 0
+    for i, start in enumerate(starts):
         end = min(start + chunk_size, num_frames)
-        ids = tuple(range(start, end))
-        anchor = start + (len(ids) - 1) // 2
-        windows.append(LocalChunk(len(windows), start, end, ids, anchor))
-        if end == num_frames:
-            break
+        frames = tuple(range(start, end))
+        anchor = frames[(len(frames) - 1) // 2]
+        if start == last:
+            following = stop = end
+        else:
+            following = starts[i + 1]
+            # The next owner's first frame must be shared for track transfer.
+            stop = min(anchor + (following - start) // 2 + 1, end - 1)
+        owned = frames[first - start : stop - start]
+        shared = frames[following - start :]
+        windows.append(LocalChunk(i, start, end, anchor, frames, owned, shared))
+        first = stop
     return windows
 
 
 def index_window_observations(
-    num_frames: int,
-    windows: list[LocalChunk],
+    num_frames: int, windows: list[LocalChunk]
 ) -> dict[int, tuple[int, ...]]:
-    observations: list[list[int]] = [[] for _ in range(num_frames)]
+    observations = [[] for _ in range(num_frames)]
     for window in windows:
-        for frame_id in window.frame_ids:
-            observations[frame_id].append(window.chunk_id)
-    return {
-        frame_id: tuple(chunk_ids) for frame_id, chunk_ids in enumerate(observations)
-    }
-
-
-def group_frames_by_owner(owners: dict[int, int]) -> dict[int, list[int]]:
-    grouped: dict[int, list[int]] = {}
-    for frame_id, chunk_id in owners.items():
-        grouped.setdefault(chunk_id, []).append(frame_id)
-    return grouped
+        for frame in window.frame_ids:
+            observations[frame].append(window.chunk_id)
+    return {f: tuple(ids) for f, ids in enumerate(observations)}

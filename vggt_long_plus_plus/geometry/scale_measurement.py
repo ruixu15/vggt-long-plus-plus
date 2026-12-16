@@ -3,67 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 
 import numpy as np
-from numba.extending import register_jitable
 
 
-def get_scale_confidence_threshold_ratio(config: Mapping) -> float:
-    """Return the shared lower-median confidence ratio for scale filtering."""
-
-    return float(config.get("alignment", {}).get("confidence_threshold_ratio", 0.1))
-
-
-@dataclass(frozen=True)
-class FrameScaleRatio:
-    frame_id: int
-    log_ratio: float
-    valid_count: int
-
-
-@register_jitable
-def _median_log_ratio(numerator, denominator):
-    """Shared numerical kernel for nonempty, finite positive observations."""
-    values = numerator.astype(np.float64) / denominator
-    if not np.isfinite(values).all() or np.any(values == 0):
-        # Preserve ordering when the quotient over/underflows float64.
-        return np.median(
-            np.log(numerator.astype(np.float64))
-            - np.log(denominator.astype(np.float64))
-        )
-    lower, upper = (values.size - 1) // 2, values.size // 2
-    values = np.partition(values, (lower, upper))
-    return 0.5 * (np.log(values[lower]) + np.log(values[upper]))
-
-
-def frame_log_scale_ratio(
-    values_b: np.ndarray,
-    values_a: np.ndarray,
-    valid_mask: np.ndarray | None = None,
-) -> tuple[float | None, int]:
-    """Return the median per-pixel log-scale ratio for one shared frame."""
-
-    numerator = np.asarray(values_b)
-    denominator = np.asarray(values_a)
-    if numerator.ndim == 3 and numerator.shape[-1] == 1:
-        numerator = numerator[..., 0]
-    if denominator.ndim == 3 and denominator.shape[-1] == 1:
-        denominator = denominator[..., 0]
-    valid = (
-        np.isfinite(numerator)
-        & (numerator > 0.0)
-        & np.isfinite(denominator)
-        & (denominator > 0.0)
-    )
-    if valid_mask is not None:
-        valid &= np.asarray(valid_mask, dtype=bool)
-    if not np.any(valid):
-        return None, 0
-    numerator = numerator[valid]
-    denominator = denominator[valid]
-    with np.errstate(over="ignore", under="ignore"):
-        return float(_median_log_ratio(numerator, denominator)), int(numerator.size)
+def _median_log_ratio(a, b):
+    # The two central order statistics suffice since log is monotone.
+    ratios = b.astype(np.float64) / a
+    lower, upper = (ratios.size - 1) // 2, ratios.size // 2
+    ratios.partition((lower, upper))
+    return 0.5 * (np.log(ratios[lower]) + np.log(ratios[upper]))
 
 
 def window_log_scale_ratio(
@@ -71,36 +20,23 @@ def window_log_scale_ratio(
     values_b: Mapping[int, np.ndarray],
     confidence: tuple[Mapping[int, np.ndarray], Mapping[int, np.ndarray]] | None = None,
     confidence_threshold_ratio: float = 0.1,
-) -> tuple[float, tuple[FrameScaleRatio, ...]]:
-    """Return a median across frames of pixel-aligned log-scale ratios."""
-
-    shared_frame_ids = sorted(set(values_a).intersection(values_b))
-
-    frame_ratios = []
-    for frame_id in shared_frame_ids:
-        confidence_mask = None
+) -> tuple[float, tuple[int, ...]]:
+    """Take the median log depth ratio over pixels, then over shared frames."""
+    ratios = {}
+    for frame in sorted(values_a.keys() & values_b.keys()):
+        a, b = values_a[frame], values_b[frame]
+        valid = np.isfinite(a) & (a > 0) & np.isfinite(b) & (b > 0)
         if confidence is not None:
-            confidence_a = np.asarray(confidence[0][frame_id])
-            confidence_b = np.asarray(confidence[1][frame_id])
-            if confidence_a.ndim == 3 and confidence_a.shape[-1] == 1:
-                confidence_a = confidence_a[..., 0]
-            if confidence_b.ndim == 3 and confidence_b.shape[-1] == 1:
-                confidence_b = confidence_b[..., 0]
-            confidence_mask = paired_confidence_mask(
-                confidence_a, confidence_b, confidence_threshold_ratio
+            valid &= paired_confidence_mask(
+                confidence[0][frame],
+                confidence[1][frame],
+                confidence_threshold_ratio,
             )
-        log_ratio, valid_count = frame_log_scale_ratio(
-            values_b[frame_id],
-            values_a[frame_id],
-            confidence_mask,
-        )
-        if log_ratio is not None:
-            frame_ratios.append(FrameScaleRatio(frame_id, log_ratio, valid_count))
-
-    if not frame_ratios:
+        if valid.any():
+            ratios[frame] = _median_log_ratio(a[valid], b[valid])
+    if not ratios:
         raise ValueError("Shared windows have no scale observations")
-    ratios = tuple(frame_ratios)
-    return float(np.median([item.log_ratio for item in ratios])), ratios
+    return float(np.median(list(ratios.values()))), tuple(ratios)
 
 
 def confidence_mask(confidence, ratio: float):

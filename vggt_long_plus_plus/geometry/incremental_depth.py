@@ -98,12 +98,7 @@ def _apply_update(diagonal, offsets, neighbors, weights, nodes, step, state, res
 
 
 class RegionalDepthSystem:
-    """Cache topology and Jacobi factors; certify every update on the full graph.
-
-    Locality is determined by the residual, never by window age or graph distance.
-    Exterior residuals caused by a local update activate additional variables.
-    Thus a loop can propagate through the entire graph when the data require it.
-    """
+    """Select the active region from the residual of the full depth graph."""
 
     def __init__(self, areas, source, target, weight):
         self.source, self.target, self.weight = source, target, weight
@@ -118,7 +113,6 @@ class RegionalDepthSystem:
         self.adjacency = None
 
     def extend(self, new_areas, source, target, weight):
-        """Append observations without rebuilding the old normal equations."""
         self.diagonal = np.r_[self.diagonal, np.asarray(new_areas, dtype=np.float64)]
         self.active = np.r_[self.active, np.zeros(len(new_areas), dtype=bool)]
         self.degrees = np.r_[self.degrees, np.zeros(len(new_areas), dtype=np.int64)]
@@ -132,11 +126,9 @@ class RegionalDepthSystem:
 
     def solve(self, delta, initial=None):
         size = len(self.diagonal)
-        state = (
-            np.zeros(size)
-            if initial is None
-            else np.array(initial, dtype=np.float64, copy=True)
-        )
+        state = np.zeros(size)
+        if initial is not None:
+            state[: len(initial)] = initial
         state[~self.active] = 0
         rhs = _right_hand_side(size, self.source, self.target, self.weight, delta)
         rhs_norm2 = float(rhs @ rhs)
@@ -149,17 +141,12 @@ class RegionalDepthSystem:
         residual = rhs - _matvec(
             self.diagonal, self.source, self.target, self.weight, state
         )
-        # Split the squared residual budget equally between the active set
-        # and its exterior. If a local solve still fails the global check,
-        # an exterior entry must cross this cutoff: the active set grows.
+        # Reserve half the squared residual tolerance for the exterior.
         cutoff = np.sqrt(threshold / (2 * size))
         while float(residual @ residual) > threshold:
             selected |= np.abs(residual) >= cutoff
             nodes = np.flatnonzero(selected)
-            # A restricted matvec reads directed adjacency plus an index
-            # lookup. Once it touches as many entries as a full edge scan,
-            # the contiguous matrix-free kernel costs less. Cold solves
-            # also have no previous localized solution to reuse.
+            # Switch to a full scan when it touches fewer edges.
             incident = np.sum(self.degrees[nodes])
             if initial is None or incident >= len(self.weight):
                 state, status = _pcg(

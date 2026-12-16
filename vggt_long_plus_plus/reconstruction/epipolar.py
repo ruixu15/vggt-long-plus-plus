@@ -137,10 +137,9 @@ def _context_epipolar_terms(
     return loss, count
 
 
-def image_epipolar_loss(predictions, correspondences, **options):
+def image_epipolar_loss(predictions, matches, **options):
     """Average over supported windows per image pair, then over distinct pairs."""
     zero = predictions[0].camera_poses.float().reshape(-1)[:0].sum()
-    matches = [match for match in correspondences if len(match[2])]
     if not matches:
         return zero
     totals = zero.expand(len(matches))

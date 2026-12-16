@@ -9,11 +9,11 @@ import torch
 from vggt_long_plus_plus.alignment.geometry import GeometryAlignment
 from vggt_long_plus_plus.alignment.loop import LoopAlignment
 from vggt_long_plus_plus.alignment.scale_alignment import ScaleGraphAlignment
+from vggt_long_plus_plus.chunks.keyframes import KeyframeSelector
 from vggt_long_plus_plus.chunks.local_chunk import (
     build_local_chunks,
     index_window_observations,
 )
-from vggt_long_plus_plus.chunks.ownership import assign_canonical_owners
 from vggt_long_plus_plus.graph.depth_graph import RegionalDepthGraph
 from vggt_long_plus_plus.graph.scale_graph import ScaleFactorGraph
 from vggt_long_plus_plus.pipeline.artifacts import RunArtifacts
@@ -29,17 +29,13 @@ from vggt_long_plus_plus.storage.predictions import PredictionStore
 
 def reconstruct(dataset, config, output):
     """Reconstruct an ordered RGB sequence in a new output directory."""
-    backbone = config["model"].get("backbone", "pi3")
-    adapter = {"pi3": Pi3Adapter, "pi4": Pi4Adapter}.get(backbone)
-    if adapter is None:
-        raise ValueError(f"Unknown reconstruction backbone {backbone!r}")
+    adapter = {"pi3": Pi3Adapter, "pi4": Pi4Adapter}[config["model"]["backbone"]]
     configure_numerics()
     seed = config["system"]["seed"]
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     output = Path(output)
-    output.mkdir(parents=True)
     with FrameReader(dataset) as frames:
         _run(frames, adapter, config, output, seed)
     return output
@@ -47,24 +43,27 @@ def reconstruct(dataset, config, output):
 
 def _run(frames, adapter, config, output, seed):
     dataset = frames.dataset
-    store = PredictionStore(output / "local")
-    settings = config["local_chunk"]
+    local = config["local_chunk"]
     windows = build_local_chunks(
-        len(dataset),
-        settings["chunk_size"],
-        settings["chunk_overlap"],
-        keep_full_size=True,
+        len(dataset), local["chunk_size"], local["chunk_overlap"]
     )
-    owners = assign_canonical_owners(len(dataset), windows)
+    keyframes = config["keyframe_chunk"]
+    selector = KeyframeSelector(
+        chunk_size=keyframes["chunk_size"],
+        overlap=keyframes["chunk_overlap"],
+        angular_parallax_threshold=keyframes["angular_parallax_threshold"],
+    )
+    output.mkdir(parents=True)
+    store = PredictionStore(output / "local")
     fit = config["alignment"]["scale"]
     scales = ScaleFactorGraph(
         fit["huber_delta"],
         fit["max_iterations"],
         fit["convergence_tolerance"],
         linear_solver=fit["linear_solver"],
-        prior_weight=fit.get("prior_weight", 0.0),
+        prior_weight=fit["prior_weight"],
     )
-    alignment = GeometryAlignment(windows, owners, config)
+    alignment = GeometryAlignment(windows, config)
     observations = index_window_observations(len(dataset), windows)
     image_features = SiftFeatureCache()
     depth_graph = (
@@ -81,7 +80,7 @@ def _run(frames, adapter, config, output, seed):
     )
     model = adapter(config, frames)
     artifacts = RunArtifacts(config, frames, store, output, np.random.default_rng(seed))
-    with StreamingMapper(artifacts, windows, owners, depth_graph) as mapper:
+    with StreamingMapper(artifacts, windows) as mapper:
         scales_backend = ScaleGraphAlignment(
             config,
             store,
@@ -92,7 +91,7 @@ def _run(frames, adapter, config, output, seed):
             streaming_mapper=mapper,
         )
         pipeline = StreamingPipeline(
-            config, scales_backend, windows, owners, observations, image_features
+            config, scales_backend, windows, observations, image_features, selector
         )
         pipeline.run(model)
         scales_backend.optimize("final")

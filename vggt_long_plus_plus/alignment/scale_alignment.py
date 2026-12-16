@@ -11,13 +11,9 @@ import numpy as np
 from vggt_long_plus_plus.chunks.keyframe_chunk import KeyframeChunk
 from vggt_long_plus_plus.geometry.affine_alignment import CalibratedChunk
 from vggt_long_plus_plus.geometry.depth_alignment import (
-    RegionalContext,
     RegionFactors,
     build_regional_context,
     shared_depth_edges,
-)
-from vggt_long_plus_plus.geometry.scale_measurement import (
-    get_scale_confidence_threshold_ratio,
 )
 from vggt_long_plus_plus.graph.depth_graph import RegionalDepthGraph
 from vggt_long_plus_plus.graph.scale_graph import (
@@ -61,31 +57,23 @@ class ScaleGraphAlignment:
         scale_graph: ScaleFactorGraph,
         *,
         depth_graph: RegionalDepthGraph | None,
-        map_alignment=None,
-        loop_backend=None,
-        streaming_mapper=None,
+        map_alignment,
+        loop_backend,
+        streaming_mapper,
     ) -> None:
         self.config = config
         self.store = store
         self.scale_graph = scale_graph
         self.encoding_cache = FrameEncodingCache()
-        self.previous_window: (
-            tuple[
-                int,
-                dict[int, np.ndarray],
-                dict[int, np.ndarray] | None,
-            ]
-            | None
-        ) = None
-        self.previous_depth: (
-            tuple[RegionalContext, dict[int, np.ndarray], dict[int, np.ndarray]] | None
-        ) = None
+        self.previous = None
+        alignment = config["alignment"]
+        self.confidence_ratio = alignment["confidence_threshold_ratio"]
+        self.use_confidence = alignment["scale"]["use_depth_confidence_intersection"]
         self.committed_windows = 0
         self.optimization_id = 0
         self.map_alignment = map_alignment
         self.streaming_mapper = streaming_mapper
         self.loop_backend = loop_backend
-        self.depth_scales = {}
         self.depth_graph = depth_graph
 
     def add_local_node(
@@ -114,79 +102,50 @@ class ScaleGraphAlignment:
         prepared = adapter.prepare_input(
             selected_frame_ids,
             window.anchor_frame_id,
-            input_width=settings.get("input_width"),
+            input_width=settings["input_width"],
             cache=self.encoding_cache,
             retain_ids=retained_ids,
         )
         output = adapter.infer_context(prepared, inference_lock, task.weights)
-        scale_cfg = self.config.get("alignment", {}).get("scale", {})
-        scale_maps = output.depth
-        use_depth_confidence = bool(
-            scale_cfg.get("use_depth_confidence_intersection", False)
-        )
-        confidence_ratio = get_scale_confidence_threshold_ratio(self.config)
         observations = (
             LocalObservations(self.store)
             if self.depth_graph is not None
             else self.store
         )
         scale_edges = self._local_scale_edges(
-            window,
-            output,
-            observation_chunk_ids,
-            observations,
-            use_depth_confidence=use_depth_confidence,
-            confidence_threshold_ratio=confidence_ratio,
-            scale_maps=scale_maps,
+            window, output, observation_chunk_ids, observations
         )
-        if self.previous_window is not None and (
-            self.previous_window[1].keys() & scale_maps.keys()
-        ):
-            previous_chunk_id, previous_scale_maps, previous_confidence = (
-                self.previous_window
-            )
-            scale_edges += (
-                relative_scale_edge(
-                    ("keyframe", previous_chunk_id),
-                    ("keyframe", window.chunk_id),
-                    previous_scale_maps,
-                    scale_maps,
-                    "keyframe_keyframe",
-                    confidence=(
-                        (previous_confidence, output.depth_confidence)
-                        if use_depth_confidence
-                        else None
-                    ),
-                    confidence_threshold_ratio=confidence_ratio,
-                ),
-            )
-        # Copy the overlap so the full batch can be released.
-        self.previous_window = (
-            (
-                window.chunk_id,
-                {frame_id: scale_maps[frame_id].copy() for frame_id in retained_ids},
-                {
-                    frame_id: output.depth_confidence[frame_id].copy()
-                    for frame_id in retained_ids
-                }
-                if use_depth_confidence
-                else None,
-            )
-            if retained_ids
-            else None
-        )
-
-        depth_factors = (
-            self._depth_factors(window, output, scale_edges, observations)
+        layers = (
+            self._depth_layers(window, output, scale_edges, observations)
             if self.depth_graph is not None
             else None
         )
+        if self.previous is not None:
+            previous_id, previous, _ = self.previous
+            scale_edges += (
+                relative_scale_edge(
+                    ("keyframe", previous_id),
+                    ("keyframe", window.chunk_id),
+                    previous.depth,
+                    output.depth,
+                    confidence=(previous.depth_confidence, output.depth_confidence)
+                    if self.use_confidence
+                    else None,
+                    confidence_threshold_ratio=self.confidence_ratio,
+                ),
+            )
+        if retained_ids:
+            self.previous = (
+                window.chunk_id,
+                output.retain(retained_ids),
+                layers.retain(retained_ids) if layers is not None else None,
+            )
         result = KeyframeResult(
             window.chunk_id,
             scale_edges,
-            depth_factors,
+            layers.factors() if layers is not None else None,
             CalibratedChunk.from_output(("keyframe", window.chunk_id), output)
-            if self.config.get("alignment", {}).get("calibration", False)
+            if self.config["alignment"]["calibration"]
             else None,
         )
         logger.info(
@@ -198,44 +157,37 @@ class ScaleGraphAlignment:
         self.scale_graph.add_keyframe_node(result.chunk_id, result.scale_edges)
         if result.depth_factors is not None:
             self.depth_graph.add_window(result.depth_factors)
-        if self.map_alignment is not None:
-            self.map_alignment.add_calibration(result.calibrated_window)
+        self.map_alignment.add_calibration(result.calibrated_window)
         self.committed_windows += 1
         logger.info(
             f"KEYFRAME | window={result.chunk_id} committed "
             f"total={self.committed_windows} "
             f"scale_factors={len(self.scale_graph.edges)}",
         )
-        cadence = int(
-            self.config.get("alignment", {})
-            .get("scale", {})
-            .get("optimize_every_keyframe", 1)
-        )
+        cadence = self.config["alignment"]["scale"]["optimize_every_keyframe"]
         if cadence > 0 and self.committed_windows % cadence == 0:
             self.optimize("keyframe")
-        elif self.map_alignment is not None:
-            self.map_alignment.update("keyframe")
+        else:
+            self.map_alignment.update()
 
     def optimize(self, trigger: str) -> None:
-        """Update the map, reusing the current window scales on loop closure."""
-        optimization_id = self.optimization_id
-        self.optimization_id += 1
-
-        solve_scale = trigger in {"keyframe", "final"}
-        if solve_scale:
-            self._optimize_scale(trigger, optimization_id)
-        if self.map_alignment is not None:
-            transforms = self.map_alignment.transforms_at_scales(
-                self.scale_graph.local_scales
-            )
-            if self.loop_backend is not None:
-                transforms = self.loop_backend.refine(transforms)
-            self.map_alignment.synchronize(transforms, trigger)
-        if self.depth_graph is not None:
-            self._optimize_depth()
-        elif self.streaming_mapper is not None:
-            self.streaming_mapper.submit(self.map_alignment.take_world_updates())
-        if trigger == "final" and self.streaming_mapper is not None:
+        """Reuse current window scales on loop closure."""
+        if trigger in {"keyframe", "final"}:
+            self._optimize_scale(trigger, self.optimization_id)
+            self.optimization_id += 1
+        transforms = self.map_alignment.transforms_at_scales(
+            self.scale_graph.local_scales
+        )
+        self.map_alignment.synchronize(self.loop_backend.refine(transforms))
+        depth = (
+            self.depth_graph.snapshot(self._depth_scales())
+            if self.depth_graph is not None
+            else None
+        )
+        self.streaming_mapper.submit(
+            self.map_alignment.take_world_updates(), depth=depth
+        )
+        if trigger == "final":
             self.streaming_mapper.flush()
 
     def _optimize_scale(self, trigger, optimization_id):
@@ -255,87 +207,51 @@ class ScaleGraphAlignment:
             f"elapsed={elapsed_sec:.2f}s",
         )
 
-    def _optimize_depth(self):
-        if self.loop_backend is not None and self.loop_backend.loop_scale_edges:
-            self.depth_scales = self.scale_graph.conditioned_scales(
+    def _depth_scales(self):
+        if self.loop_backend.loop_scale_edges:
+            return self.scale_graph.conditioned_scales(
                 {
                     w: float(np.log(transform.scale))
                     for w, transform in self.map_alignment.transforms.items()
                 },
                 self.loop_backend.loop_scale_edges,
             )
-        else:
-            self.depth_scales = self.scale_graph.aligned_scales()
-        if self.streaming_mapper is not None:
-            self.streaming_mapper.submit(
-                self.map_alignment.take_world_updates(),
-                graph=self.depth_graph.snapshot(),
-                scales=self.depth_scales,
-            )
-            return
-        corrections = self.depth_graph.solve(self.depth_scales)
-        for chunk_id, values in corrections.items():
-            self.store.save_depth_log_scales(chunk_id, values)
+        return self.scale_graph.aligned_scales()
 
-    def _depth_factors(self, window, output, scale_edges, observations):
-
-        settings = self.config.get("alignment", {}).get("depth", {})
-        confidence_ratio = get_scale_confidence_threshold_ratio(self.config)
+    def _depth_layers(self, window, output, scale_edges, observations):
         layers = build_regional_context(
             ("keyframe", window.chunk_id),
             output,
-            settings,
-            confidence_ratio,
+            self.config["alignment"]["depth"],
+            self.confidence_ratio,
             temporal_pairs=pairwise(sorted(output.frame_ids)),
         )
-        options = {
-            "confidence_threshold_ratio": confidence_ratio,
-        }
         edges = []
-        if self.previous_depth is not None:
-            previous, depth, confidence = self.previous_depth
+        if self.previous is not None:
+            _, previous, previous_layers = self.previous
             edges.extend(
                 shared_depth_edges(
-                    previous,
+                    previous_layers,
                     layers,
-                    depth,
+                    previous.depth,
                     output.depth,
-                    (confidence, output.depth_confidence),
-                    **options,
+                    (previous.depth_confidence, output.depth_confidence),
+                    confidence_threshold_ratio=self.confidence_ratio,
                 )
             )
         for edge in scale_edges:
-            if edge.semantic_type != "local_keyframe":
-                continue
-            chunk_id, frame_ids = edge.node_a[1], list(edge.frame_ids)
             edges.extend(
                 local_depth_edges(
                     observations,
-                    chunk_id,
+                    edge.node_a[1],
                     layers,
                     output,
-                    [(frame, frame) for frame in frame_ids],
-                    **options,
+                    [(f, f) for f in edge.frame_ids],
+                    confidence_threshold_ratio=self.confidence_ratio,
                 )
             )
         layers.inter_edges = tuple(edges)
-        factors = layers.factors()
-        retained = self.previous_window[1] if self.previous_window else ()
-        # Reuse cached overlap depths and any available confidence maps.
-        self.previous_depth = (
-            (
-                RegionalContext(
-                    layers.key, {f: layers.frames[f] for f in retained}, (), ()
-                ),
-                self.previous_window[1],
-                self.previous_window[2]
-                if self.previous_window[2] is not None
-                else {f: output.depth_confidence[f].copy() for f in retained},
-            )
-            if retained
-            else None
-        )
-        return factors
+        return layers
 
     def _local_scale_edges(
         self,
@@ -343,10 +259,6 @@ class ScaleGraphAlignment:
         output,
         observation_chunk_ids: dict[int, tuple[int, ...]],
         observations,
-        *,
-        use_depth_confidence: bool,
-        confidence_threshold_ratio: float,
-        scale_maps: dict,
     ) -> tuple[ScaleEdge, ...]:
         grouped: dict[int, list[int]] = {}
         for frame_id in window.selected_frame_ids:
@@ -363,7 +275,7 @@ class ScaleGraphAlignment:
                     observations.load_field(chunk_id, "depth_confidence", frame_ids),
                     output.image_size,
                 )
-                if use_depth_confidence
+                if self.use_confidence
                 else None
             )
             edges.append(
@@ -371,12 +283,11 @@ class ScaleGraphAlignment:
                     ("local", chunk_id),
                     ("keyframe", window.chunk_id),
                     local_maps,
-                    scale_maps,
-                    "local_keyframe",
+                    output.depth,
                     confidence=(confidence, output.depth_confidence)
-                    if use_depth_confidence
+                    if self.use_confidence
                     else None,
-                    confidence_threshold_ratio=confidence_threshold_ratio,
+                    confidence_threshold_ratio=self.confidence_ratio,
                 )
             )
             del local_maps, confidence

@@ -60,7 +60,7 @@ image_matching:
 online_adaptation:
   enabled: true
   activation_checkpoint: false  # Recompute decoder blocks during backpropagation to save GPU memory.
-  head_checkpoint: true
+  head_checkpoint: false
   lora:
     global_blocks:
     - 10

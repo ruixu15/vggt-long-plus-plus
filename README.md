@@ -33,21 +33,20 @@
 
 ### Updates
 
-- `[15 Dec 2026]` Extended camera-guided online adaptation to π⁴, achieving a mean ATE RMSE of **7.00 m** across all 11 KITTI Odometry sequences. [Results](docs/pi4/README.md#evaluation)
-- `[13 Dec 2026]` Optimized streaming reconstruction. VGGT-Long++ with online adaptation now runs at **31.53 FPS** on KITTI Odometry.
+- `[16 Dec 2026]` Added [4D reconstruction and point tracking](docs/pi4/README.md#usage) for long monocular videos with π⁴. [Gallery](docs/pi4/README.md#gallery)
+- `[15 Dec 2026]` Extended camera-guided online adaptation to π⁴, achieving a mean ATE RMSE of **7.21 m** across all 11 KITTI Odometry sequences. [Results](docs/pi4/README.md#evaluation)
+- `[13 Dec 2026]` Optimized streaming reconstruction. VGGT-Long++ with online adaptation now runs at **31.39 FPS** on KITTI Odometry.
 - `[08 Dec 2026]` Added support for π⁴. [Setup and usage](docs/pi4/README.md#setup)
 
 ## 1. Environment Setup
 
 ### Installation
 
-We use Ubuntu 26.04, Python 3.10, CUDA 11.8, and an NVIDIA RTX 4090 GPU (48 GB VRAM). Run the following commands from the repository root.
+We use Python 3.12 and PyTorch 2.12.1 with CUDA 12.6.
 
 ```bash
-conda create -n vggt-long-plus-plus python=3.10 -y
+conda create -n vggt-long-plus-plus python=3.12 -y
 conda activate vggt-long-plus-plus
-pip install torch==2.5.1 torchvision==0.20.1 xformers==0.0.28.post3 \
-    --index-url https://download.pytorch.org/whl/cu118
 pip install -r requirements.txt
 ```
 
@@ -94,7 +93,7 @@ outputs/my-sequence/
 
 Use `--config path/to/config.yaml` to override the [default settings](vggt_long_plus_plus/configs/base.yaml).
 
-Set `online_adaptation.activation_checkpoint` to `true` to save GPU memory (**5.09 GiB peak at 28.12 FPS** on KITTI Odometry).
+Set both `activation_checkpoint` and `head_checkpoint` to `true` under `online_adaptation` to save GPU memory (**5.08 GiB peak at 27.82 FPS** on KITTI Odometry).
 
 <details>
 <summary>Reconstruct a video with FFmpeg</summary>

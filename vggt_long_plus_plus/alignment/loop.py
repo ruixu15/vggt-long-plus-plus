@@ -7,7 +7,6 @@ from itertools import pairwise
 
 import numpy as np
 
-from vggt_long_plus_plus.chunks.local_chunk import LocalChunk
 from vggt_long_plus_plus.chunks.loop import (
     LoopContext,
     LoopSelector,
@@ -19,12 +18,9 @@ from vggt_long_plus_plus.geometry.depth_alignment import (
     RegionFactors,
     build_regional_context,
 )
-from vggt_long_plus_plus.geometry.scale_measurement import (
-    get_scale_confidence_threshold_ratio,
-)
 from vggt_long_plus_plus.geometry.sim3 import Sim3
 from vggt_long_plus_plus.graph.depth_graph import RegionalDepthGraph
-from vggt_long_plus_plus.graph.factor_graph import FactorGraph
+from vggt_long_plus_plus.graph.pose_graph import PoseEdge, PoseGraph
 from vggt_long_plus_plus.graph.scale_graph import ScaleEdge, relative_scale_edge
 from vggt_long_plus_plus.reconstruction.corrections import WeightSnapshot
 from vggt_long_plus_plus.reconstruction.image_matching import (
@@ -34,7 +30,6 @@ from vggt_long_plus_plus.reconstruction.image_matching import (
 )
 
 from .depth import LocalObservations, local_depth_edges
-from .pose_graph import build_pose_graph, pose_optimizer
 
 logger = logging.getLogger(__name__)
 
@@ -78,15 +73,12 @@ class LoopAlignment:
         map_alignment,
         observation_chunk_ids,
         image_features,
-        depth_graph: RegionalDepthGraph | None = None,
+        depth_graph: RegionalDepthGraph | None,
     ) -> None:
         self.config = config
         self.frames = frames
         self.store = store
         self.depth_graph = depth_graph
-        self.depth_alignment_enabled = depth_graph is not None and config.get(
-            "alignment", {}
-        ).get("depth", {}).get("enabled", False)
         # The retrieval worker updates the index and the graph worker adds constraints.
         self.detector = None
         self.constraints = []
@@ -147,9 +139,7 @@ class LoopAlignment:
             for frame, size in zip(frames, geometry.image_sizes, strict=True)
         ]
         source, target = mutual_sift_matches(*features)
-        rotation, _ = relative_rotation_from_matches(
-            source, target, *geometry.intrinsics
-        )
+        rotation = relative_rotation_from_matches(source, target, *geometry.intrinsics)
         angle = None
         if rotation is not None:
             angle = float(
@@ -200,7 +190,7 @@ class LoopAlignment:
         observations = LocalObservations(self.store)
         groups = (
             self._observation_pairs(loop, published_window)
-            if self.depth_alignment_enabled
+            if self.depth_graph is not None
             else {
                 loop.local_chunk_a: [(f, f) for f in loop.frame_ids_a],
                 loop.local_chunk_b: [(f, f) for f in loop.frame_ids_b],
@@ -210,7 +200,7 @@ class LoopAlignment:
             frames = sorted({frame for _, frame in pairs})
             for name in ("depth", "depth_confidence"):
                 observations.load_field(chunk_id, name, frames)
-            if self.depth_alignment_enabled:
+            if self.depth_graph is not None:
                 observations.load_depth_layers(chunk_id, frames)
         return observations
 
@@ -221,55 +211,30 @@ class LoopAlignment:
         if constraint.depth_factors is not None:
             self.depth_graph.add_window(constraint.depth_factors)
         self.map_alignment.add_calibration(constraint.calibrated_window)
-        self.constraints.append((loop, constraint.measurement))
+        self.constraints.append(
+            PoseEdge(loop.local_chunk_a, loop.local_chunk_b, constraint.measurement)
+        )
 
-    def refine(self, initial_window_transforms):
-        """Refine the current map with scale-aligned sequential and loop edges."""
+    def refine(self, initial):
         if not self.constraints:
-            return initial_window_transforms
-        alignment = self.map_alignment
-        windows = alignment.windows[: len(initial_window_transforms)]
-        graph = self._build_graph(
-            windows,
-            initial_window_transforms,
-            alignment.transforms,
-        )
-        self._optimize(graph, len(windows))
-        return {w: graph[("frame", w)] for w in initial_window_transforms}
-
-    def _build_graph(
-        self,
-        windows: list[LocalChunk],
-        initial_window_transforms: dict[int, Sim3],
-        current_window_transforms: dict[int, Sim3],
-    ) -> FactorGraph:
-        initial = {w.chunk_id: initial_window_transforms[w.chunk_id] for w in windows}
-        constraints = [
-            (loop.local_chunk_a, loop.local_chunk_b, measurement)
-            for loop, measurement in self.constraints
-        ]
-        return build_pose_graph(
+            return initial
+        graph = PoseGraph(
             initial,
-            current_window_transforms,
-            constraints,
-            self.config.get("alignment", {}).get("pose", {}),
+            self.map_alignment.transforms,
+            self.constraints,
+            self.config["alignment"]["pose"],
         )
-
-    def _optimize(self, graph: FactorGraph, window_count: int):
-        optimizer_cfg = self.config.get("alignment", {}).get("pose", {})
-        optimizer = pose_optimizer(optimizer_cfg)
         logger.info(
-            f"LOOP | optimizing group=sim3 windows={window_count} "
+            f"LOOP | optimizing group=sim3 windows={len(initial)} "
             f"loop_factors={len(self.constraints)}",
         )
-
-        result = optimizer.optimize(graph)
+        result = graph.optimize()
         logger.info(
             f"LOOP | optimized cost={result.cost_before:.3g}->"
-            f"{result.cost_after:.3g} iterations={len(result.iterations)} "
+            f"{result.cost_after:.3g} iterations={result.iterations} "
             f"converged={result.converged}",
         )
-        return result
+        return graph.poses
 
     def _constraint_from_output(
         self,
@@ -306,7 +271,7 @@ class LoopAlignment:
                 observations,
                 published_window=published_window,
             )
-            if self.depth_alignment_enabled
+            if self.depth_graph is not None
             else None
         )
         logger.info(
@@ -324,7 +289,7 @@ class LoopAlignment:
                 output,
                 actual_frame_ids,
             )
-            if self.config.get("alignment", {}).get("calibration", False)
+            if self.config["alignment"]["calibration"]
             else None,
         )
 
@@ -357,11 +322,10 @@ class LoopAlignment:
             ("local", local_chunk_id),
             loop_maps,
             local_maps,
-            "loop_local",
             confidence=(loop_depth_confidence, local_depth_confidence),
-            confidence_threshold_ratio=get_scale_confidence_threshold_ratio(
-                self.config
-            ),
+            confidence_threshold_ratio=self.config["alignment"][
+                "confidence_threshold_ratio"
+            ],
         )
         relative_scale = float(np.exp(scale_edge.log_ratio))
         local_poses = self.store.load_field(
@@ -375,8 +339,8 @@ class LoopAlignment:
         return alignment, scale_edge
 
     def _depth_factors(self, loop, output, observations, *, published_window):
-        settings = self.config.get("alignment", {}).get("depth", {})
-        confidence_ratio = get_scale_confidence_threshold_ratio(self.config)
+        settings = self.config["alignment"]["depth"]
+        confidence_ratio = self.config["alignment"]["confidence_threshold_ratio"]
         split, count = len(loop.frame_ids_a), len(loop.frame_ids)
         # Temporal edges connect adjacent slots within each side of the loop.
         temporal_pairs = [

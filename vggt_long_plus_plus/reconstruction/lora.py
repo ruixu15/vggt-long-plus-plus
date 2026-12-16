@@ -20,10 +20,14 @@ class LoRALinear(SequenceCorrection):
         rank = int(config["rank"])
         self.scaling = float(config["alpha"]) / rank
         self.lora_a = nn.Parameter(
-            base.weight.new_empty(rank, base.in_features, device=generator.device)
+            torch.empty(
+                rank, base.in_features, dtype=torch.float32, device=generator.device
+            )
         )
         self.lora_b = nn.Parameter(
-            base.weight.new_zeros(base.out_features, rank, device=generator.device)
+            torch.zeros(
+                base.out_features, rank, dtype=torch.float32, device=generator.device
+            )
         )
         nn.init.kaiming_uniform_(self.lora_a, a=math.sqrt(5), generator=generator)
 

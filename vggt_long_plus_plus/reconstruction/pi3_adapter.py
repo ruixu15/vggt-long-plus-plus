@@ -5,8 +5,11 @@ from pathlib import Path
 import torch
 
 from .chunk_adapter import ChunkAdapter, NetworkOutput, intrinsics_from_points
-from .frozen_linear import cache_frozen_linears
-from .inference import finish_inference_timer, start_inference_timer
+from .inference import (
+    cast_frozen_linears,
+    finish_inference_timer,
+    start_inference_timer,
+)
 from .lora import install_pi3_lora
 
 
@@ -19,6 +22,7 @@ class Pi3Adapter(ChunkAdapter):
     def __init__(self, config: dict, image_provider) -> None:
         super().__init__(config, image_provider)
         self.head_checkpoint = config["online_adaptation"]["head_checkpoint"]
+        self.dtype = self._network_dtype()
         self._load_model(Path(config["model"]["weights"]))
 
     def _load_model(self, weights: Path) -> None:
@@ -28,36 +32,25 @@ class Pi3Adapter(ChunkAdapter):
 
         weights = weights.expanduser()
         with torch.device("meta"):
-            self.model = Pi3()
+            model = Pi3()
 
         with safe_open(str(weights), framework="pt", device="cpu") as checkpoint:
             state = {name: checkpoint.get_tensor(name) for name in checkpoint.keys()}
-            self.model.load_state_dict(state, strict=True, assign=True)
+            model.load_state_dict(state, assign=True)
         del state
 
-        self.model = self.model.float().eval()
-        self.model.requires_grad_(False)
-
-        autocast_modules = {
-            "encoder",
-            "decoder",
-            "point_decoder",
-            "conf_decoder",
-            "camera_decoder",
-        }
-        # Keep FP32 master weights on the CPU for autocast projections.
-        masters = {
-            id(layer): (
-                layer.weight.detach(),
-                None if layer.bias is None else layer.bias.detach(),
-            )
-            for name, module in self.model.named_children()
-            if self.device.type == "cuda" and name in autocast_modules
-            for layer in module.modules()
-            if isinstance(layer, torch.nn.Linear)
-        }
-        self.model.to(self.device)
-        cache_frozen_linears(self.model, self._network_dtype(), masters=masters)
+        model.float().eval().requires_grad_(False)
+        cast_frozen_linears(
+            (
+                model.encoder,
+                model.decoder,
+                model.point_decoder,
+                model.conf_decoder,
+                model.camera_decoder,
+            ),
+            self.dtype,
+        )
+        self.model = model.to(self.device)
 
     def install_adaptation(self, config):
         settings = config["online_adaptation"]
@@ -80,7 +73,7 @@ class Pi3Adapter(ChunkAdapter):
             torch.inference_mode(mode=not enable_grad),
             torch.autocast(
                 device_type=self.device.type,
-                dtype=self._network_dtype(),
+                dtype=self.dtype,
                 enabled=self.device.type == "cuda",
             ),
         ):

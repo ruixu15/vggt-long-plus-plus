@@ -19,9 +19,9 @@ class LoopIndex:
     """Retrieve the top-k earlier frames outside the temporal exclusion interval."""
 
     def __init__(self, config):
-        self.top_k = int(config.get("top_k", 5))
-        self.threshold = float(config.get("similarity_threshold", 0.75))
-        self.separation = int(config.get("min_frame_separation", 80))
+        self.top_k = int(config["top_k"])
+        self.threshold = float(config["similarity_threshold"])
+        self.separation = int(config["min_frame_separation"])
         self.index = None
         self.frame_ids = []
 

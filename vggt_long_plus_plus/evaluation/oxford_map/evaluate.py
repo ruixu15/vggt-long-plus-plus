@@ -1,4 +1,4 @@
-"""Evaluate final per-frame XYZ in the method's world frame, without accessing the model."""
+"""Evaluate per-frame pointmaps in world coordinates."""
 
 from functools import lru_cache
 from pathlib import Path
@@ -67,7 +67,7 @@ def evaluate(
     workers=1,
     scratch_dir=None,
 ):
-    """Pointmaps yields (integer RGB frame ID, final world-space H x W x 3 array) once per frame."""
+    """Each item pairs an RGB frame ID with its H x W x 3 world coordinates."""
     expected = reference.manifest["identity"]["sequence"]
     if sequence != expected:
         raise ValueError(
@@ -83,8 +83,7 @@ def evaluate(
     similarity = rigid = None
     icp = None
     predicted = np.empty((0, 3), dtype=np.float32)
-    # A prediction iterator may reconstruct on demand. Spool only accepted XYZ
-    # so a fitted scale never requires a second inference pass.
+    # Cache accepted points for evaluation at the fitted scale.
     with TemporaryFile(dir=scratch_dir) as spool:
         for frame, values in pointmaps:
             i = positions.pop(frame)

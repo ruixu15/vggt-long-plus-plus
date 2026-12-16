@@ -87,8 +87,6 @@ def _shared_camera_rotation(source, target):
 
 def camera_registration(source_poses, target_poses, scale, *, previous=None) -> Sim3:
     """Register shared cameras, reusing their rotation when only the scale changes."""
-    if previous is not None and previous.scale == scale:
-        return previous
     source = np.asarray(source_poses, dtype=np.float64).reshape(-1, 4, 4)
     target = np.asarray(target_poses, dtype=np.float64).reshape(-1, 4, 4)
     rotation = (

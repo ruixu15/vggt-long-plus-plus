@@ -38,7 +38,7 @@ class PointPairs:
         covariance = yc.T @ weighted_x
         energy = xp.einsum("ij,ij->", xc, weighted_x)
         if xp is not np:
-            # ICP keeps points on the device; only sixteen float64 statistics cross the bus.
+            # Transfer the sixteen ICP statistics after reduction on the GPU.
             stats = xp.concatenate(
                 (mx, my, covariance.ravel(), energy.reshape(1))
             ).get()

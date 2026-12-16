@@ -120,7 +120,7 @@ def load_scan(path):
 
 
 def sequence_data(directory, calibration):
-    """Read the actual ordered rectified front-camera split, in the TLS world frame."""
+    """Read the rectified front-camera split in the TLS world frame."""
     import cv2
     import yaml
 

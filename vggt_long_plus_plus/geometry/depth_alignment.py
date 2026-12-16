@@ -32,7 +32,7 @@ class RegionEdge:
 @dataclass
 class DepthLayers:
     labels: np.ndarray  # zero means invalid or low confidence
-    log_scales: np.ndarray  # label-indexed; label zero keeps the identity
+    log_scales: np.ndarray  # label zero has unit scale
 
     @cached_property
     def pixel_counts(self):
@@ -54,6 +54,9 @@ class RegionalContext:
     temporal_edges: tuple[RegionEdge, ...]
     inter_edges: tuple[RegionEdge, ...]
 
+    def retain(self, frame_ids):
+        return RegionalContext(self.key, {f: self.frames[f] for f in frame_ids}, (), ())
+
     def factors(self) -> RegionFactors:
         """Transfer layer areas and scalar observations to the graph."""
         return RegionFactors(
@@ -64,13 +67,6 @@ class RegionalContext:
             },
             self.temporal_edges + self.inter_edges,
         )
-
-
-def _map2d(value):
-    value = np.asarray(value)
-    if value.ndim == 3 and value.shape[-1] == 1:
-        value = value[..., 0]
-    return value
 
 
 @njit(cache=True, nogil=True)
@@ -136,8 +132,7 @@ def _merge_layers(valid, source, target, weights, order, scale):
 def segment_depth(
     depth, confidence, *, segmentation_scale=0.5, confidence_threshold_ratio=0.1
 ):
-    depth = _map2d(depth).astype(np.float64, copy=False)
-    confidence = _map2d(confidence)
+    depth = depth.astype(np.float64, copy=False)
     valid = (
         np.isfinite(depth)
         & (depth > 0)
@@ -146,7 +141,6 @@ def segment_depth(
     log_depth = np.zeros(depth.shape, np.float64)
     np.log(depth, out=log_depth, where=valid)
     source, target, weights = _depth_edges(log_depth, valid)
-    # Order edges with NumPy's native sort, then merge connected regions.
     labels, count = _merge_layers(
         valid, source, target, weights, np.argsort(weights), segmentation_scale
     )
@@ -216,9 +210,9 @@ def depth_layer_observations(
     its weight across region splits and merges.
     """
     valid = paired_confidence_mask(
-        _map2d(confidence[0]), _map2d(confidence[1]), confidence_threshold_ratio
+        confidence[0], confidence[1], confidence_threshold_ratio
     ).ravel()
-    a, b = _map2d(source_depth).ravel(), _map2d(target_depth).ravel()
+    a, b = source_depth.ravel(), target_depth.ravel()
     valid &= np.isfinite(a) & (a > 0) & np.isfinite(b) & (b > 0)
     codes, offsets, pixels = _layer_intersections(source, target, valid)
     ratios = _layer_log_ratios(a, b, pixels, offsets)
@@ -266,11 +260,10 @@ def build_regional_context(
         return segment_depth(
             output.depth[frame],
             output.depth_confidence[frame],
-            segmentation_scale=settings.get("segmentation_scale", 0.5),
+            segmentation_scale=settings["segmentation_scale"],
             confidence_threshold_ratio=confidence_threshold_ratio,
         )
 
-    # Sorting and Numba merging release the GIL; each frame owns its arrays.
     frame_ids = sorted(output.frame_ids)
     with ThreadPoolExecutor(max_workers=8) as executor:
         frames = dict(zip(frame_ids, executor.map(segment, frame_ids)))
@@ -280,7 +273,7 @@ def build_regional_context(
         temporal_pairs = ((a, b) for a, b in pairwise(frames) if b == a + 1)
     for first, second in temporal_pairs:
         for src, dst, iou, pixels in layer_matches(
-            frames[first], frames[second], settings.get("temporal_iou_threshold", 0.3)
+            frames[first], frames[second], settings["temporal_iou_threshold"]
         ):
             temporal.append(
                 RegionEdge(
@@ -340,7 +333,7 @@ def align_local_depth(
             target.append(sections[frame].start + dst - 1)
             weight.append(edge.weight)
             delta.append(correction)
-    corrections, _ = solve_layer_corrections(areas, source, target, weight, delta)
+    corrections = solve_layer_corrections(areas, source, target, weight, delta)
     for frame, layers in frames.items():
         layers.log_scales[1:] = corrections[sections[frame]]
     return window
