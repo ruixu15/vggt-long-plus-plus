@@ -8,7 +8,9 @@ from threading import Lock
 
 import numpy as np
 
-from vggt_long_plus_plus.chunks.keyframe_chunk import KeyframeChunk
+from vggt_long_plus_plus.adaptation.corrections import WeightSnapshot
+from vggt_long_plus_plus.adapters.inputs import FrameEncodingCache
+from vggt_long_plus_plus.chunks.keyframe import KeyframeChunk
 from vggt_long_plus_plus.geometry.affine_alignment import CalibratedChunk
 from vggt_long_plus_plus.geometry.depth_alignment import (
     RegionFactors,
@@ -21,8 +23,6 @@ from vggt_long_plus_plus.graph.scale_graph import (
     ScaleFactorGraph,
     relative_scale_edge,
 )
-from vggt_long_plus_plus.reconstruction.corrections import WeightSnapshot
-from vggt_long_plus_plus.reconstruction.frame_encoding_cache import FrameEncodingCache
 
 from .depth import (
     LocalObservations,

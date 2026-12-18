@@ -1,0 +1,11 @@
+model:
+  backbone: da3
+  weights: weights/DA3NESTED-GIANT-LARGE-1.1/model.safetensors
+  frame_order_mode: anchor
+alignment:
+  scale:
+    prior_weight: 0.3333333333333333
+online_adaptation:
+  activation_checkpoint: true
+  lora:
+    global_blocks: [6, 7, 8, 9, 10, 11]

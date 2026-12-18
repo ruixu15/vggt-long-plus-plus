@@ -7,6 +7,7 @@ from itertools import pairwise
 
 import numpy as np
 
+from vggt_long_plus_plus.adaptation.corrections import WeightSnapshot
 from vggt_long_plus_plus.chunks.loop import (
     LoopContext,
     LoopSelector,
@@ -18,16 +19,15 @@ from vggt_long_plus_plus.geometry.depth_alignment import (
     RegionFactors,
     build_regional_context,
 )
-from vggt_long_plus_plus.geometry.sim3 import Sim3
-from vggt_long_plus_plus.graph.depth_graph import RegionalDepthGraph
-from vggt_long_plus_plus.graph.pose_graph import PoseEdge, PoseGraph
-from vggt_long_plus_plus.graph.scale_graph import ScaleEdge, relative_scale_edge
-from vggt_long_plus_plus.reconstruction.corrections import WeightSnapshot
-from vggt_long_plus_plus.reconstruction.image_matching import (
+from vggt_long_plus_plus.geometry.matching import (
     load_gray_image,
     mutual_sift_matches,
     relative_rotation_from_matches,
 )
+from vggt_long_plus_plus.geometry.sim3 import Sim3
+from vggt_long_plus_plus.graph.depth_graph import RegionalDepthGraph
+from vggt_long_plus_plus.graph.pose_graph import PoseEdge, PoseGraph
+from vggt_long_plus_plus.graph.scale_graph import ScaleEdge, relative_scale_edge
 
 from .depth import LocalObservations, local_depth_edges
 

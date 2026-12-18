@@ -10,21 +10,21 @@ from threading import Lock
 
 import numpy as np
 
+from vggt_long_plus_plus.adaptation.online import CameraGuidedAdaptation
 from vggt_long_plus_plus.alignment.loop import LoopResult, LoopTask
 from vggt_long_plus_plus.alignment.scale_alignment import (
     KeyframeResult,
     KeyframeTask,
     ScaleGraphAlignment,
 )
-from vggt_long_plus_plus.chunks.keyframe_chunk import KeyframeChunk
-from vggt_long_plus_plus.chunks.keyframes import KeyframeSelector
-from vggt_long_plus_plus.chunks.local import LocalReconstructor
+from vggt_long_plus_plus.chunks.keyframe import KeyframeChunk, KeyframeSelector
 from vggt_long_plus_plus.geometry.angular_parallax import (
     angular_parallax_score,
     camera_points_from_depth,
 )
 from vggt_long_plus_plus.geometry.sim3 import Sim3
-from vggt_long_plus_plus.reconstruction.online_adaptation import CameraGuidedAdaptation
+
+from .local import LocalReconstructor
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ class StreamingPipeline:
     def run(self, adapter):
         self.adapter = adapter
         adaptation = None
-        if self.config["online_adaptation"]["enabled"]:
+        if adapter.adaptation_parameters:
             adaptation = CameraGuidedAdaptation(
                 adapter, self.config, image_features=self.image_features
             )

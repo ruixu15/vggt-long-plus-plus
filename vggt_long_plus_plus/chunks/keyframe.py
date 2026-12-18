@@ -1,5 +1,16 @@
 """Form overlapping keyframe chunks from angular parallax measurements."""
 
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class KeyframeChunk:
+    chunk_id: int
+    selected_frame_ids: tuple[int, ...]
+    anchor_frame_id: int
+
 
 class KeyframeSelector:
     def __init__(self, *, chunk_size, overlap, angular_parallax_threshold):

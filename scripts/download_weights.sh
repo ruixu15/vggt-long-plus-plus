@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+owner=yyfz233
 case "${1:-pi3}" in
   pi3)
     model=Pi3
@@ -12,7 +13,13 @@ case "${1:-pi3}" in
     revision=85d14bbed019398a5841af5b1cec54fae1f5ca9e
     weight_sha256=fefacac1fb3d23d33c628c41f40d3ce3be98ca064c271948371805db7b5a0e69
     ;;
-  *) echo "Usage: $0 [pi3|pi4]" >&2; exit 2 ;;
+  da3)
+    owner=depth-anything
+    model=DA3NESTED-GIANT-LARGE-1.1
+    revision=b2359bdf726fb44ef62acca04d629dcf158053e7
+    weight_sha256=8ebe871a022ed58d2fc8fdfb2ebdb31d57b60fe39611c849095851a7b7c6020c
+    ;;
+  *) echo "Usage: $0 [pi3|pi4|da3]" >&2; exit 2 ;;
 esac
 mkdir -p "weights/$model"
 exec 9<weights
@@ -37,7 +44,7 @@ download() {
 }
 
 download "weights/$model/model.safetensors" \
-  "https://huggingface.co/yyfz233/$model/resolve/$revision/model.safetensors" \
+  "https://huggingface.co/$owner/$model/resolve/$revision/model.safetensors" \
   "$weight_sha256"
 download weights/dino_salad.ckpt \
   https://github.com/serizba/salad/releases/download/v1.0.0/dino_salad.ckpt \

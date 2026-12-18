@@ -40,24 +40,22 @@ class LoRALinear(SequenceCorrection):
         return result
 
 
-def install_pi3_lora(
-    model,
-    config: dict,
-    *,
-    seed: int,
-    checkpoint_decoder: bool = False,
-):
-    generator = torch.Generator(device=next(model.parameters()).device).manual_seed(
-        seed
+def install_lora(blocks, config, *, first_global):
+    """Insert QKV corrections at one-based global block indices."""
+    settings = config["online_adaptation"]
+    lora = settings["lora"]
+    device = next(blocks.parameters()).device
+    generator = torch.Generator(device=device).manual_seed(
+        int(config["system"]["seed"])
     )
+    indices = sorted(first_global + 2 * (i - 1) for i in lora["global_blocks"])
     layers = []
-    indices = sorted(2 * block - 1 for block in config["global_blocks"])
     for index in indices:
-        layer = model.decoder[index]
-        wrapped = LoRALinear(layer.attn.qkv, config, generator).train(model.training)
-        layer.attn.qkv = wrapped
-        layers.append(wrapped)
-    if checkpoint_decoder and indices:
-        for index in range(indices[0], len(model.decoder)):
-            model.decoder[index] = checkpoint_block(model.decoder[index])
+        attention = blocks[index].attn
+        layer = LoRALinear(attention.qkv, lora, generator).train(attention.training)
+        attention.qkv = layer
+        layers.append(layer)
+    if settings["activation_checkpoint"] and indices:
+        for index in range(indices[0], len(blocks)):
+            blocks[index] = checkpoint_block(blocks[index])
     return tuple(layers)

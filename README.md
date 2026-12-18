@@ -33,9 +33,11 @@
 
 ### Updates
 
+- `[18 Dec 2026]` Refactored the codebase around a unified backbone interface.
+- `[18 Dec 2026]` Added support for [Depth Anything 3](docs/da3/README.md).
 - `[16 Dec 2026]` Added [4D reconstruction and point tracking](docs/pi4/README.md#usage) for long monocular videos with π⁴. [Gallery](docs/pi4/README.md#gallery)
 - `[15 Dec 2026]` Extended camera-guided online adaptation to π⁴, achieving a mean ATE RMSE of **7.21 m** across all 11 KITTI Odometry sequences. [Results](docs/pi4/README.md#evaluation)
-- `[13 Dec 2026]` Optimized streaming reconstruction. VGGT-Long++ with online adaptation now runs at **31.39 FPS** on KITTI Odometry.
+- `[13 Dec 2026]` Optimized streaming reconstruction. VGGT-Long++ with online adaptation now reaches **31.12 FPS** on KITTI Odometry.
 - `[08 Dec 2026]` Added support for π⁴. [Setup and usage](docs/pi4/README.md#setup)
 
 ## 1. Environment Setup
@@ -93,7 +95,7 @@ outputs/my-sequence/
 
 Use `--config path/to/config.yaml` to override the [default settings](vggt_long_plus_plus/configs/base.yaml).
 
-Set both `activation_checkpoint` and `head_checkpoint` to `true` under `online_adaptation` to save GPU memory (**5.08 GiB peak at 27.82 FPS** on KITTI Odometry).
+The default setting enables both `activation_checkpoint` and `head_checkpoint` (**5.08 GiB peak at 28.66 FPS** on KITTI Odometry). Set both to `false` for higher throughput.
 
 <details>
 <summary>Reconstruct a video with FFmpeg</summary>
@@ -191,7 +193,7 @@ vggt-long-plus-plus eval dense 7scenes --sequence heads_seq-01 \
 
 ## Acknowledgements
 
-We thank the authors of [VGGT-Long](https://github.com/DengKaiCQ/VGGT-Long), [π³](https://github.com/yyfz/Pi3), and [π⁴](https://github.com/yyfz/Pi4) for sharing their work.
+We thank the authors of [VGGT-Long](https://github.com/DengKaiCQ/VGGT-Long), [π³](https://github.com/yyfz/Pi3), [π⁴](https://github.com/yyfz/Pi4), and [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3) for sharing their work.
 
 ## Citation
 

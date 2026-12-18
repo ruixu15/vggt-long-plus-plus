@@ -3,15 +3,15 @@ from __future__ import annotations
 import torch
 from torch.nn.utils.parametrize import register_parametrization
 
-from .chunk_adapter import ChunkAdapter, NetworkOutput, intrinsics_from_points
-from .corrections import SequenceCorrection, checkpoint_block
-from .inference import (
-    cast_frozen_linears,
-    finish_inference_timer,
-    start_inference_timer,
+from vggt_long_plus_plus.adaptation.corrections import (
+    SequenceCorrection,
+    checkpoint_block,
 )
+from vggt_long_plus_plus.models.pi4_tracking import track
+
+from .base import ChunkAdapter, cast_frozen_linears, imagenet_stats
 from .motion import MotionStream
-from .pi4_tracking import track
+from .outputs import NetworkOutput, intrinsics_from_points
 
 
 class RegisterCorrection(SequenceCorrection):
@@ -45,10 +45,9 @@ class Pi4Adapter(ChunkAdapter):
     patch_size = 16
     metric = True
 
-    def __init__(self, config: dict, frames) -> None:
+    def _load_model(self, config):
         from pi4 import Pi4
 
-        super().__init__(config, frames)
         if self.device.type != "cuda":
             raise ValueError(
                 "Pi4 inference requires CUDA for sparse geometry refinement"
@@ -63,17 +62,11 @@ class Pi4Adapter(ChunkAdapter):
         else:
             self.motion = None
             del model.motion_decoder, model.tracker, model.motion_mask
-        model.requires_grad_(False)
         cast_frozen_linears(autocast_blocks, torch.bfloat16)
-        self.model = model.to(self.device)
-        self.image_mean = torch.tensor((0.485, 0.456, 0.406), device=self.device).view(
-            3, 1, 1
-        )
-        self.image_std = torch.tensor((0.229, 0.224, 0.225), device=self.device).view(
-            3, 1, 1
-        )
+        self.image_mean, self.image_std = imagenet_stats(self.device)
+        return model
 
-    def install_adaptation(self, config):
+    def _install_adaptation(self, config):
         decoder = self.model.geometry_decoder
         if config["online_adaptation"]["activation_checkpoint"]:
             decoder.frame_block = checkpoint_block(decoder.frame_block)
@@ -152,7 +145,6 @@ class Pi4Adapter(ChunkAdapter):
     def _run_network(self, prepared, images, gradient_indices=None) -> NetworkOutput:
         from pi4.models.layers import patch_positions
 
-        started = start_inference_timer(self.device)
         frames, _, height, width = images.shape
         positions = patch_positions(
             frames, height // self.patch_size, width // self.patch_size, self.device
@@ -175,11 +167,10 @@ class Pi4Adapter(ChunkAdapter):
             patches, height, width, gradient_indices
         )
         poses[..., :3, 3].mul_(scale)
-        prediction = dict(
-            motion=motion,
+        return NetworkOutput(
             camera_poses=poses,
             intrinsics=intrinsics,
-            local_points=points.mul_(scale.detach()),
-            point_confidence=confidence,
+            depth=points[..., 2] * scale.detach(),
+            confidence=confidence,
+            motion=motion,
         )
-        return NetworkOutput(prediction, finish_inference_timer(self.device, started))

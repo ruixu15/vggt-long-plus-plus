@@ -1,14 +1,43 @@
 from __future__ import annotations
 
 import math
-import time
 from dataclasses import dataclass
 from functools import cached_property
 
 import numpy as np
 import torch
 
-from .frame_encoding_cache import FrameEncodingCache
+
+class FrameEncodingCache:
+    def __init__(self):
+        self._tokens = {}
+
+    def encode(self, images, encoder, positions, retain_ids):
+        """Assemble tokens in model order and retain only the next overlap."""
+        size = tuple(images.shape[-2:])
+        rows = [None] * len(positions)
+        for frame, slot in positions.items():
+            rows[slot] = self._tokens.get((frame, size))
+
+        missing = [i for i, row in enumerate(rows) if row is None]
+        if len(missing) == len(rows):
+            tokens = encoder(images)
+        else:
+            if missing:
+                fresh = encoder(images[missing])
+                for i, row in zip(missing, fresh.unbind(), strict=True):
+                    rows[i] = row
+            tokens = torch.stack(rows)
+
+        self._tokens.clear()
+        if retain_ids:
+            # Store the overlap independently of the full token batch.
+            overlap = torch.stack([tokens[positions[f]] for f in retain_ids])
+            self._tokens = {
+                (f, size): row
+                for f, row in zip(retain_ids, overlap.unbind(), strict=True)
+            }
+        return tokens
 
 
 @dataclass(frozen=True)
@@ -32,16 +61,8 @@ class PreparedInference:
         return self.cache.encode(images, encoder, self.positions, self.retain_ids)
 
 
-def cast_frozen_linears(blocks, dtype):
-    """Store frozen projections in their autocast compute dtype."""
-    for block in blocks:
-        for layer in block.modules():
-            if isinstance(layer, torch.nn.Linear):
-                layer.to(dtype=dtype)
-
-
 def resize_image_batch(images, target_width: int, patch_size: int = 14):
-    """Resize the already-preprocessed crop to a patch-aligned image grid."""
+    """Resize images to a patch-aligned grid."""
     height, width = images.shape[-2:]
     target_width = max(patch_size, round(target_width / patch_size) * patch_size)
     target_height = max(
@@ -88,15 +109,3 @@ def input_order(frame_ids, anchor, mode, seed):
     else:
         raise ValueError("frame_order_mode must be 'anchor' or 'random_shuffle'")
     return order, tuple(np.argsort(order).tolist())
-
-
-def start_inference_timer(device) -> float:
-    if device.type == "cuda":
-        torch.cuda.synchronize(device)
-    return time.perf_counter()
-
-
-def finish_inference_timer(device, started: float) -> float:
-    if device.type == "cuda":
-        torch.cuda.synchronize(device)
-    return time.perf_counter() - started

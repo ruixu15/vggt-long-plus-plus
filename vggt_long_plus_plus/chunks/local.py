@@ -1,163 +1,50 @@
-from __future__ import annotations
-
-import logging
-import time
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from itertools import islice
-
-import numpy as np
-
-from vggt_long_plus_plus.geometry.camera_alignment import camera_registration
-from vggt_long_plus_plus.geometry.depth_alignment import align_local_depth
-from vggt_long_plus_plus.geometry.sim3 import Sim3
-from vggt_long_plus_plus.graph.scale_graph import relative_scale_edge
-from vggt_long_plus_plus.reconstruction.frame_encoding_cache import FrameEncodingCache
-
-from .local_chunk import LocalChunk
-
-logger = logging.getLogger(__name__)
+from dataclasses import dataclass
 
 
-def window_batches(windows, adapt):
-    remaining = iter(windows)
-    for window in remaining:
-        if adapt and len(window.next_overlap) >= 3:
-            yield (window, next(remaining)), window.next_overlap
+@dataclass(frozen=True)
+class LocalChunk:
+    chunk_id: int
+    start: int
+    end_exclusive: int
+    anchor_frame_id: int
+    frame_ids: tuple[int, ...]
+    owned_ids: tuple[int, ...]
+    next_overlap: tuple[int, ...]
+
+
+def build_local_chunks(
+    num_frames: int, chunk_size: int = 20, overlap: int = 3
+) -> list[LocalChunk]:
+    if not 0 < overlap < chunk_size:
+        raise ValueError("local_chunk requires 0 < chunk_overlap < chunk_size")
+    if not num_frames:
+        return []
+    last = max(0, num_frames - chunk_size)
+    starts = [*range(0, last, chunk_size - overlap), last]
+    windows = []
+    first = 0
+    for i, start in enumerate(starts):
+        end = min(start + chunk_size, num_frames)
+        frames = tuple(range(start, end))
+        anchor = frames[(len(frames) - 1) // 2]
+        if start == last:
+            following = stop = end
         else:
-            yield (window,), ()
+            following = starts[i + 1]
+            # Tracks pass between windows at the next owner's first frame.
+            stop = min(anchor + (following - start) // 2 + 1, end - 1)
+        owned = frames[first - start : stop - start]
+        shared = frames[following - start :]
+        windows.append(LocalChunk(i, start, end, anchor, frames, owned, shared))
+        first = stop
+    return windows
 
 
-class LocalReconstructor:
-    """Overlap input preparation with inference and publish windows in order."""
-
-    def __init__(self, adapter, store, config, inference_lock, adaptation):
-        self.adapter = adapter
-        self.store = store
-        self.inference_lock = inference_lock
-        self.adaptation = adaptation
-        self.capture_weights = adaptation is not None and (
-            config["keyframe_chunk"]["use_adapted_weights"]
-            or config["loop_chunk"]["use_adapted_weights"]
-        )
-        self.encoding_cache = FrameEncodingCache()
-        self.ff_enabled = config["alignment"]["scale"]["local_local"]["enabled"]
-        self.confidence_ratio = config["alignment"]["confidence_threshold_ratio"]
-        self.depth_alignment = config["alignment"]["depth"]
-
-    def _prepare(self, batch):
-        windows, shared = batch
-        inputs = tuple(
-            self.adapter.prepare_input(
-                w.frame_ids,
-                w.anchor_frame_id,
-                cache=self.encoding_cache,
-                owned_ids=w.owned_ids,
-                retain_ids=w.next_overlap,
-            )
-            for w in windows
-        )
-        matches = self.adaptation.prepare_image_matches(*inputs) if shared else None
-        return windows, shared, inputs, matches
-
-    def _infer(self, pending):
-        windows, shared, inputs, matches = pending.result()
-        with self.inference_lock:
-            if shared:
-                outputs, adapted = self.adaptation.adapt_pair(
-                    *inputs, shared, image_matches=matches
-                )
-            else:
-                outputs = (self.adapter.forward_prepared(inputs[0]),)
-                adapted = False
-            # Capture this batch's weights before the next local update.
-            weights = self.adaptation.snapshot() if self.capture_weights else None
-        return windows, outputs, adapted, weights
-
-    def _outputs(self, windows):
-        batches = window_batches(windows, self.adaptation is not None)
-        with (
-            ThreadPoolExecutor(1, thread_name_prefix="local-inputs") as cpu,
-            ThreadPoolExecutor(1, thread_name_prefix="local-model") as model,
-        ):
-
-            def submit(batch):
-                return model.submit(self._infer, cpu.submit(self._prepare, batch))
-
-            pending = deque(submit(batch) for batch in islice(batches, 2))
-            while pending:
-                group, outputs, adapted, weights = pending.popleft().result()
-                if (batch := next(batches, None)) is not None:
-                    pending.append(submit(batch))
-                for window, output in zip(group, outputs, strict=True):
-                    yield window, output, adapted, weights
-                del outputs, output
-
-    def _transition(self, previous_window, previous, window, output):
-        shared = previous_window.next_overlap
-        maps_a, maps_b = (prediction.depth for prediction in (previous, output))
-        edge = relative_scale_edge(
-            ("local", previous_window.chunk_id),
-            ("local", window.chunk_id),
-            maps_a,
-            maps_b,
-            confidence=(previous.depth_confidence, output.depth_confidence),
-            confidence_threshold_ratio=self.confidence_ratio,
-        )
-        registration = camera_registration(
-            [output.local_poses[frame] for frame in shared],
-            [previous.local_poses[frame] for frame in shared],
-            float(np.exp(-edge.log_ratio)),
-        )
-        return edge, registration
-
-    def run(self, windows: list[LocalChunk], consume_output) -> None:
-        started = time.perf_counter()
-        transform = Sim3.identity()
-        previous = previous_window = None
-        previous_layers = None
-        forwards = updates = 0
-        logger.info("Local reconstruction: %d chunks", len(windows))
-        for window, output, adapted, weights in self._outputs(windows):
-            forwards += 1
-            updates += int(adapted)
-            edge = registration = None
-            if previous is not None:
-                edge, registration = self._transition(
-                    previous_window, previous, window, output
-                )
-                transform = transform.compose(registration)
-            layers = None
-            if self.depth_alignment["enabled"]:
-                layers = align_local_depth(
-                    window.chunk_id,
-                    output,
-                    previous,
-                    previous_layers,
-                    registration.scale if registration else 1.0,
-                    self.depth_alignment,
-                    self.confidence_ratio,
-                )
-            self.store.save(window.chunk_id, output, layers.frames if layers else None)
-            logger.info(
-                f"LOCAL | window={window.chunk_id + 1}/{len(windows)} "
-                f"frames={window.start}:{window.end_exclusive} "
-                f"infer={output.wall_time_sec:.2f}s adapted={adapted}",
-            )
-            consume_output(
-                window,
-                output,
-                transform,
-                edge if self.ff_enabled else None,
-                layers,
-                registration,
-                weights,
-            )
-            if window.next_overlap:
-                shared = window.next_overlap
-                previous_window, previous = window, output.retain(shared)
-                previous_layers = layers.retain(shared) if layers is not None else None
-            del output, layers
-        logger.info(
-            f"LOCAL | done forwards={forwards} updates={updates // 2} elapsed={time.perf_counter() - started:.1f}s",
-        )
+def index_window_observations(
+    num_frames: int, windows: list[LocalChunk]
+) -> dict[int, tuple[int, ...]]:
+    observations = [[] for _ in range(num_frames)]
+    for window in windows:
+        for frame in window.frame_ids:
+            observations[frame].append(window.chunk_id)
+    return {f: tuple(ids) for f, ids in enumerate(observations)}

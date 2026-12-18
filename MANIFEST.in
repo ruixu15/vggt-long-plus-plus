@@ -1,8 +1,10 @@
 include requirements.txt
 include requirements/evaluation.txt
 include requirements/pi4.txt
+include docs/da3/README.md
 include docs/pi4/README.md
 include scripts/download_weights.sh
+include scripts/install_da3.sh
 recursive-include assets *.png *.jpg *.svg *.webp
 recursive-include configs *.yaml
 prune tests

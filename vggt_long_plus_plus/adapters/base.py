@@ -1,57 +1,82 @@
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from contextlib import ExitStack
-from dataclasses import dataclass
 
 import numpy as np
 import torch
 from PIL import Image
 
-from vggt_long_plus_plus.geometry.sim3 import Sim3
+from vggt_long_plus_plus.adaptation.consistency import (
+    CameraPrediction,
+    prediction_depth,
+)
+from vggt_long_plus_plus.adaptation.corrections import (
+    SequenceCorrection,
+    WeightSnapshot,
+)
 
-from .consistency import CameraPrediction, prediction_depth
-from .inference import (
+from .inputs import (
     PreparedInference,
     input_order,
     patch_grid,
     resize_image_batch,
 )
-from .output import ReconstructionOutput
+from .outputs import NetworkOutput, ReconstructionOutput
 
 
-@dataclass(frozen=True)
-class NetworkOutput:
-    prediction: dict
-    wall_time_sec: float
-
-
-def intrinsics_from_points(points):
-    from vggt_long_plus_plus.models.pi3.utils.geometry import (
-        recover_intrinsic_from_rays_d,
+def imagenet_stats(device):
+    return (
+        torch.tensor(((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)), device=device)
+        .view(2, 3, 1, 1)
+        .unbind()
     )
 
-    rays = torch.nn.functional.normalize(points.float(), dim=-1)
-    return recover_intrinsic_from_rays_d(
-        rays, force_center_principal_point=False
-    ).float()
+
+def cast_frozen_linears(blocks, dtype):
+    """Store frozen projections in their autocast compute dtype."""
+    for block in blocks:
+        for layer in block.modules():
+            if isinstance(layer, torch.nn.Linear):
+                layer.to(dtype=dtype)
+
+
+def _synchronized_time(device):
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    return time.perf_counter()
 
 
 class ChunkAdapter(ABC):
+    """Run local, keyframe and loop windows with one sequence model."""
+
     patch_size: int
     metric: bool
 
     def __init__(self, config, frames):
         self.frames = frames
-        self.corrections = ()
         self.device = torch.device(config["system"]["device"])
-        model = config["model"]
-        self.image_width = int(model["image_width"])
-        self.frame_order_mode = model["frame_order_mode"].lower()
+        self.image_width = int(config["model"]["image_width"])
+        self.frame_order_mode = config["model"]["frame_order_mode"].lower()
         self._frame_order_seed = int(config["system"]["seed"])
+        model = self._load_model(config)
+        self.model = model.eval().requires_grad_(False).to(self.device)
+        self._corrections = (
+            self._install_adaptation(config)
+            if config["online_adaptation"]["enabled"]
+            else ()
+        )
+        self.adaptation_parameters = tuple(
+            p for layer in self._corrections for p in layer.parameters(recurse=False)
+        )
 
     @abstractmethod
-    def install_adaptation(self, config):
+    def _load_model(self, config) -> torch.nn.Module:
+        """Load the backbone and configure its inference precision."""
+
+    @abstractmethod
+    def _install_adaptation(self, config) -> tuple[SequenceCorrection, ...]:
         """Install and return the trainable sequence corrections."""
 
     @abstractmethod
@@ -91,10 +116,13 @@ class ChunkAdapter(ABC):
             ids, anchor_frame_id, inverse, images, cache, retain_ids, owned_ids
         )
 
+    def snapshot(self) -> WeightSnapshot:
+        return tuple(layer.snapshot() for layer in self._corrections)
+
     def infer_context(self, prepared, lock, snapshot):
         """Use the weights captured for the batch that triggered this window."""
         with lock, ExitStack() as stack:
-            for i, layer in enumerate(self.corrections):
+            for i, layer in enumerate(self._corrections):
                 weights = snapshot[i] if snapshot is not None else ()
                 stack.enter_context(layer.use_snapshot(weights))
             return self.forward_prepared(prepared)
@@ -103,58 +131,27 @@ class ChunkAdapter(ABC):
         images = prepared.images.to(
             self.device, non_blocking=prepared.images.is_pinned()
         )
-        return self._run_network(prepared, images, gradient_indices)
+        started = _synchronized_time(self.device)
+        network = self._run_network(prepared, images, gradient_indices)
+        elapsed = _synchronized_time(self.device) - started
+        return network, network.to_reconstruction(prepared, elapsed)
 
     def forward_for_update(self, prepared, gradient_frames):
         """Keep camera gradients for the pair loss and publish detached geometry."""
         positions = prepared.positions
         indices = [positions[f] for f in sorted(gradient_frames) if f in positions]
-        network = self._predict(prepared, indices)
-        output = self._build_output(prepared, network)
-        prediction = network.prediction
+        network, output = self._predict(prepared, indices)
         cameras = CameraPrediction(
             positions=positions,
             image_size=output.image_size,
-            camera_poses=prediction["camera_poses"],
-            intrinsics=prediction["intrinsics"],
-            depth_units=prediction_depth(prediction["local_points"][..., 2]),
-            confidence=prediction["point_confidence"],
+            camera_poses=network.camera_poses,
+            intrinsics=network.intrinsics,
+            depth_units=prediction_depth(network.depth),
+            confidence=network.confidence,
         )
         return cameras, output
 
     @torch.inference_mode()
     def forward_prepared(self, prepared: PreparedInference) -> ReconstructionOutput:
-        return self._build_output(prepared, self._predict(prepared))
-
-    @staticmethod
-    def _build_output(
-        prepared: PreparedInference, network: NetworkOutput
-    ) -> ReconstructionOutput:
-        prediction = network.prediction
-        positions = prepared.positions
-
-        def by_frame(tensor):
-            values = tensor.detach().float().cpu().numpy()
-            return {frame: values[index] for frame, index in positions.items()}
-
-        poses = by_frame(prediction["camera_poses"][0])
-        intrinsics = by_frame(prediction["intrinsics"][0])
-        for frame, pose in poses.items():
-            k = intrinsics[frame]
-            if not np.isfinite(pose).all():
-                raise ValueError(f"Invalid camera pose for frame {frame}")
-            if not np.isfinite(k).all() or k[0, 0] <= 0 or k[1, 1] <= 0:
-                raise ValueError(f"Invalid camera intrinsics for frame {frame}")
-            poses[frame] = Sim3.from_matrix(pose).matrix
-
-        return ReconstructionOutput(
-            frame_ids=list(prepared.frame_ids),
-            anchor_frame_id=prepared.anchor_frame_id,
-            local_poses=poses,
-            intrinsics=intrinsics,
-            depth=by_frame(prediction["local_points"][0, ..., 2]),
-            depth_confidence=by_frame(prediction["point_confidence"][0]),
-            wall_time_sec=network.wall_time_sec,
-            motion=prediction.get("motion"),
-            image_size=tuple(prepared.images.shape[-2:]),
-        )
+        _, output = self._predict(prepared)
+        return output

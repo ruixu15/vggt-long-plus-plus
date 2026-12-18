@@ -8,10 +8,8 @@ import torch
 from torch.optim import AdamW
 
 from .consistency import consistency_loss
-from .corrections import WeightSnapshot
 from .epipolar import image_epipolar_loss
-from .image_matching import ImageMatcher, ImageMatchingConfig, observation_pairs
-from .numerics import online_adaptation_backward
+from .observations import ImageMatcher
 
 logger = logging.getLogger(__name__)
 
@@ -23,14 +21,14 @@ class CameraGuidedAdaptation:
         self.loss = settings["loss"]
         self.epipolar_weight = float(self.loss["lambda_epipolar"])
         if self.epipolar_weight:
-            self.matching = ImageMatchingConfig(**config["image_matching"])
-            self.matcher = ImageMatcher(adapter.device, image_features)
+            matching = config["image_matching"]
+            self.confidence_ratio = matching["confidence_threshold_ratio"]
+            self.matcher = ImageMatcher(
+                adapter.device, image_features, matching["frame_interval"]
+            )
 
-        adapter.corrections = adapter.install_adaptation(config)
         optimizer = settings["optimizer"]
-        self.parameters = [
-            p for layer in adapter.corrections for p in layer.parameters(recurse=False)
-        ]
+        self.parameters = adapter.adaptation_parameters
         self.optimizer = AdamW(
             self.parameters,
             lr=float(optimizer["learning_rate"]),
@@ -39,20 +37,18 @@ class CameraGuidedAdaptation:
             eps=float(optimizer["eps"]),
         )
 
-    def snapshot(self) -> WeightSnapshot:
-        return tuple(layer.snapshot() for layer in self.adapter.corrections)
-
     def prepare_image_matches(self, prepared_a, prepared_b):
         if self.epipolar_weight:
-            pairs = observation_pairs(
-                prepared_a.frame_ids, prepared_b.frame_ids, self.matching
-            )
-            return self.matcher.prepare((prepared_a, prepared_b), pairs)
+            return self.matcher.prepare(prepared_a, prepared_b)
 
     def _step(self, loss):
         if not loss.isfinite():
             return False
-        online_adaptation_backward(loss)
+        try:
+            torch.use_deterministic_algorithms(True, warn_only=False)
+            loss.backward()
+        finally:
+            torch.use_deterministic_algorithms(False)
         norms = [p.grad.norm(torch.inf) for p in self.parameters if p.grad is not None]
         if not torch.stack(norms).isfinite().all():
             return False
@@ -76,7 +72,7 @@ class CameraGuidedAdaptation:
                 matches,
                 pixel_delta=float(self.loss["epipolar_huber_delta_px"]),
                 motion_threshold=float(self.loss["epipolar_motion_threshold"]),
-                confidence_threshold_ratio=self.matching.confidence_threshold_ratio,
+                confidence_threshold_ratio=self.confidence_ratio,
             )
         if self.adapter.metric:
             loss = 0.5 * loss.square()
