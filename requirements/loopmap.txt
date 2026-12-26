@@ -1,0 +1,3 @@
+-r ../requirements.txt
+huggingface_hub>=1.0
+loopmap @ git+https://github.com/facebookresearch/loopmap.git@551a64e4ec9ec6f1b6e22516589888ed719cee05

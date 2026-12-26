@@ -173,7 +173,7 @@ class LoopAlignment:
                 self._load_observations, loop, task.trigger_local_chunk
             )
             prepared = adapter.prepare_input(
-                range(len(loop.frame_ids)), 0, source_ids=loop.frame_ids
+                range(len(loop.frame_ids)), 0, kind="loop", source_ids=loop.frame_ids
             )
             output = adapter.infer_context(prepared, inference_lock, task.weights)
             observations = pending.result()

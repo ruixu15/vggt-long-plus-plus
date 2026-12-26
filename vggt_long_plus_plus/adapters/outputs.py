@@ -48,7 +48,7 @@ class NetworkOutput:
     camera_poses: torch.Tensor
     intrinsics: torch.Tensor
     depth: torch.Tensor
-    confidence: torch.Tensor
+    confidence: torch.Tensor  # (1, T, H, W) per pixel or (1, T, 1, 1) per frame
     motion: dict[str, np.ndarray] | None = None
 
     def to_reconstruction(

@@ -52,7 +52,8 @@ def resize_frame_map(array, image_size, *, order=1):
 
 def resize_maps(values, image_size):
     return {
-        frame: resize_frame_map(value, image_size) for frame, value in values.items()
+        frame: value if value.size == 1 else resize_frame_map(value, image_size)
+        for frame, value in values.items()
     }
 
 

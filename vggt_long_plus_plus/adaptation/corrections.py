@@ -9,6 +9,7 @@ from torch import nn
 from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
     checkpoint_wrapper,
 )
+from torch.nn.utils.parametrize import register_parametrization
 from torch.utils.checkpoint import checkpoint
 
 WeightSnapshot = tuple[tuple[torch.Tensor, ...], ...]
@@ -45,6 +46,23 @@ class SequenceCorrection(nn.Module):
             yield
         finally:
             self._context_weights = previous
+
+
+class RegisterCorrection(SequenceCorrection):
+    def __init__(self, tokens):
+        super().__init__()
+        self.delta = nn.Parameter(tokens.new_zeros(tokens.shape[-1]))
+
+    def forward(self, tokens):
+        weights = self.weights
+        return tokens + weights[0] if weights else tokens
+
+
+def install_register_offset(module, name):
+    """Share one channel offset across register tokens and views."""
+    correction = RegisterCorrection(getattr(module, name))
+    register_parametrization(module, name, correction)
+    return (correction,)
 
 
 def _checkpoint_block(block, *args, **kwargs):

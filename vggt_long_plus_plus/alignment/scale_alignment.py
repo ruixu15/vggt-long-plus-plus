@@ -102,6 +102,7 @@ class ScaleGraphAlignment:
         prepared = adapter.prepare_input(
             selected_frame_ids,
             window.anchor_frame_id,
+            kind="keyframe",
             input_width=settings["input_width"],
             cache=self.encoding_cache,
             retain_ids=retained_ids,

@@ -68,8 +68,10 @@ def sampson_residual(
 
 
 def _sample(image, pixels, frame_indices):
-    """Gather the four bilinear neighbors directly from each matched frame."""
+    """Sample per-frame or per-pixel confidence at matched image points."""
     height, width = image.shape[-2:]
+    if height == width == 1:
+        return image[frame_indices, 0]
     lower = pixels.floor().long()
     x, y = lower.unbind(-1)
     dx, dy = (pixels - lower).unbind(-1)

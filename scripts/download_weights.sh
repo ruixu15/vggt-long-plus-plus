@@ -19,33 +19,47 @@ case "${1:-pi3}" in
     revision=b2359bdf726fb44ef62acca04d629dcf158053e7
     weight_sha256=8ebe871a022ed58d2fc8fdfb2ebdb31d57b60fe39611c849095851a7b7c6020c
     ;;
-  *) echo "Usage: $0 [pi3|pi4|da3]" >&2; exit 2 ;;
+  loopmap)
+    model=LoopMap
+    revision=62fda9617533dc0da792a8ac0062b5fb86dfd051
+    weight_sha256=7ac34169981e2846142595f1a4080a22134b68b6a9e8f41e391d103ed3621e57
+    ;;
+  *) echo "Usage: $0 [pi3|pi4|da3|loopmap]" >&2; exit 2 ;;
 esac
 mkdir -p "weights/$model"
 exec 9<weights
 flock 9
 
+verify() {
+  printf '%s  %s\n' "$2" "$1" | sha256sum --check --quiet
+}
+
 download() {
   local target=$1 url=$2 digest=$3
   if [[ -f "$target" ]]; then
-    if ! printf '%s  %s\n' "$digest" "$target" | sha256sum --check --status; then
-      echo "Checksum mismatch for $target. Move the file aside and rerun." >&2
-      return 1
-    fi
+    verify "$target" "$digest"
     return
   fi
   curl --fail --location --retry 3 --continue-at - --output "$target.part" "$url"
-  if ! printf '%s  %s\n' "$digest" "$target.part" | sha256sum --check --status; then
+  if ! verify "$target.part" "$digest"; then
     rm -- "$target.part"
-    echo "Incomplete or incorrect download for $target. Rerun to retry." >&2
     return 1
   fi
   mv -- "$target.part" "$target"
 }
 
-download "weights/$model/model.safetensors" \
-  "https://huggingface.co/$owner/$model/resolve/$revision/model.safetensors" \
-  "$weight_sha256"
+weights="weights/$model/model.safetensors"
+if [[ $model == LoopMap ]]; then
+  if [[ ! -f $weights ]]; then
+    hf download facebook/loopmap model.safetensors \
+      --revision "$revision" --local-dir "weights/$model"
+  fi
+  verify "$weights" "$weight_sha256"
+else
+  download "$weights" \
+    "https://huggingface.co/$owner/$model/resolve/$revision/model.safetensors" \
+    "$weight_sha256"
+fi
 download weights/dino_salad.ckpt \
   https://github.com/serizba/salad/releases/download/v1.0.0/dino_salad.ckpt \
   6b3f1720954293e83da6966c5cfcfc6713200d7fefadcca76fc51aeb80b3cada

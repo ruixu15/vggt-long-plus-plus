@@ -1,0 +1,8 @@
+model:
+  backbone: loopmap
+  weights: weights/LoopMap/model.safetensors
+  frame_order_mode: anchor
+  iterations:
+    local: 2
+    keyframe: 4
+    loop: 4

@@ -209,11 +209,11 @@ def depth_layer_observations(
     Pixel identity supplies the correspondence; intersection area preserves
     its weight across region splits and merges.
     """
-    valid = paired_confidence_mask(
+    a, b = source_depth.ravel(), target_depth.ravel()
+    valid = np.isfinite(a) & (a > 0) & np.isfinite(b) & (b > 0)
+    valid &= paired_confidence_mask(
         confidence[0], confidence[1], confidence_threshold_ratio
     ).ravel()
-    a, b = source_depth.ravel(), target_depth.ravel()
-    valid &= np.isfinite(a) & (a > 0) & np.isfinite(b) & (b > 0)
     codes, offsets, pixels = _layer_intersections(source, target, valid)
     ratios = _layer_log_ratios(a, b, pixels, offsets)
     for code, count, ratio in zip(codes, np.diff(offsets), ratios):

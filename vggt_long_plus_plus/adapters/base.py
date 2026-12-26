@@ -88,6 +88,7 @@ class ChunkAdapter(ABC):
         frame_ids,
         anchor_frame_id,
         *,
+        kind="local",
         source_ids=None,
         input_width=None,
         cache=None,
@@ -113,7 +114,14 @@ class ChunkAdapter(ABC):
         if self.device.type == "cuda":
             images = images.pin_memory()
         return PreparedInference(
-            ids, anchor_frame_id, inverse, images, cache, retain_ids, owned_ids
+            ids,
+            anchor_frame_id,
+            inverse,
+            images,
+            cache=cache,
+            retain_ids=retain_ids,
+            owned_ids=owned_ids,
+            kind=kind,
         )
 
     def snapshot(self) -> WeightSnapshot:

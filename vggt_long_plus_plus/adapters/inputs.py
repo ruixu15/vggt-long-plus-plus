@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from functools import cached_property
+from typing import Literal
 
 import numpy as np
 import torch
@@ -49,6 +50,7 @@ class PreparedInference:
     cache: FrameEncodingCache | None = None
     retain_ids: tuple[int, ...] = ()
     owned_ids: tuple[int, ...] = ()
+    kind: Literal["local", "keyframe", "loop"] = "local"
 
     @cached_property
     def positions(self):

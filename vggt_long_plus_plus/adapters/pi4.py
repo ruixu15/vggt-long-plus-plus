@@ -1,27 +1,16 @@
 from __future__ import annotations
 
 import torch
-from torch.nn.utils.parametrize import register_parametrization
 
 from vggt_long_plus_plus.adaptation.corrections import (
-    SequenceCorrection,
     checkpoint_block,
+    install_register_offset,
 )
 from vggt_long_plus_plus.models.pi4_tracking import track
 
 from .base import ChunkAdapter, cast_frozen_linears, imagenet_stats
 from .motion import MotionStream
 from .outputs import NetworkOutput, intrinsics_from_points
-
-
-class RegisterCorrection(SequenceCorrection):
-    def __init__(self, tokens):
-        super().__init__()
-        self.delta = torch.nn.Parameter(tokens.new_zeros(tokens.shape[-1]))
-
-    def forward(self, tokens):
-        weights = self.weights
-        return tokens + weights[0] if weights else tokens
 
 
 def _enable_deterministic_padding(points):
@@ -72,10 +61,8 @@ class Pi4Adapter(ChunkAdapter):
             decoder.frame_block = checkpoint_block(decoder.frame_block)
             decoder.global_block = checkpoint_block(decoder.global_block)
             decoder.readout = checkpoint_block(decoder.readout)
-        correction = RegisterCorrection(decoder.register_tokens)
-        register_parametrization(decoder, "register_tokens", correction)
         _enable_deterministic_padding(self.model.point_head.points)
-        return (correction,)
+        return install_register_offset(decoder, "register_tokens")
 
     def _encode_images(self, images):
         return self.model.encoder((images - self.image_mean) / self.image_std)

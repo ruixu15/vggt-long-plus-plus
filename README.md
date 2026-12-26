@@ -7,10 +7,8 @@
 
 <p align="center">
   <strong>Related repositories</strong> · <a href="https://github.com/DengKaiCQ/VGGT-Long">VGGT-Long</a> · <a href="https://github.com/DengKaiCQ/Pi-Long">Pi-Long</a>
-  &nbsp;|&nbsp; <a href="docs/pi4/README.md"><strong>VGGT-Long++ (π⁴)</strong></a>
+  &nbsp;|&nbsp; <a href="docs/pi4/README.md"><strong>VGGT-Long++ (π⁴)</strong></a> · <a href="docs/loopmap/README.md"><strong>VGGT-Long++ (LoopMap)</strong></a>
 </p>
-
-<p align="center">This repository contains the source code for <strong>VGGT-Long++</strong>.</p>
 
 <p align="center">
   <a href="https://arxiv.org/abs/2611.41137">Paper</a> &nbsp;·&nbsp;
@@ -28,11 +26,18 @@
 
 ### 📰 News
 
+- `[26 Dec 2026]` 🔥 **Long-sequence 3D reconstruction, nearly solved?**
+
+  [VGGT-Long++ (LoopMap)](docs/loopmap/README.md) achieves **sub-meter ATE** on all 10 evaluated Oxford Spires sequences. It also enables streaming dense 3D reconstruction, averaging **18 FPS** on KITTI with a peak GPU memory allocation of just **6.08 GiB**.
+
+  ***Or are our benchmarks simply not long enough?*** 👀
+
 - `[30 Nov 2026]` The paper and code are now publicly available.
 - `[24 Nov 2026]` Released the reconstruction and evaluation code.
 
 ### Updates
 
+- `[26 Dec 2026]` Added support for [LoopMap](docs/loopmap/README.md), achieving mean ATE RMSEs of **4.04 m** on KITTI, **0.45 m** on Oxford Spires, and **3.13 m** on VBR. [Results and ablations](docs/loopmap/README.md#evaluation)
 - `[18 Dec 2026]` Refactored the codebase around a unified backbone interface.
 - `[18 Dec 2026]` Added support for [Depth Anything 3](docs/da3/README.md).
 - `[16 Dec 2026]` Added [4D reconstruction and point tracking](docs/pi4/README.md#usage) for long monocular videos with π⁴. [Gallery](docs/pi4/README.md#gallery)
@@ -193,7 +198,7 @@ vggt-long-plus-plus eval dense 7scenes --sequence heads_seq-01 \
 
 ## Acknowledgements
 
-We thank the authors of [VGGT-Long](https://github.com/DengKaiCQ/VGGT-Long), [π³](https://github.com/yyfz/Pi3), [π⁴](https://github.com/yyfz/Pi4), and [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3) for sharing their work.
+We thank the authors of [VGGT-Long](https://github.com/DengKaiCQ/VGGT-Long), [π³](https://github.com/yyfz/Pi3), [π⁴](https://github.com/yyfz/Pi4), [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), and [LoopMap](https://github.com/facebookresearch/loopmap) for sharing their work.
 
 ## Citation
 

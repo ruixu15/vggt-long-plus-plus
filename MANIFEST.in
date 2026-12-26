@@ -1,7 +1,9 @@
 include requirements.txt
 include requirements/evaluation.txt
+include requirements/loopmap.txt
 include requirements/pi4.txt
 include docs/da3/README.md
+include docs/loopmap/README.md
 include docs/pi4/README.md
 include scripts/download_weights.sh
 include scripts/install_da3.sh
