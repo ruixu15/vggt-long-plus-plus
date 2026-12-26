@@ -5,13 +5,13 @@ from PIL import Image
 class SaladEncoder:
     """Extract DINOv2/SALAD descriptors for loop retrieval."""
 
-    def __init__(self, config, frames):
+    def __init__(self, config, frames, device):
         self.frames = frames
         self.ckpt_path = config["salad_weights"]
         self.image_size = config.get("image_size", (336, 336))
         self.batch_size = config.get("batch_size", 32)
 
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = torch.device(device)
         self.model = self._load_model()
 
     @staticmethod

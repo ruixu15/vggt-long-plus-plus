@@ -50,7 +50,6 @@ class StreamingMapper:
             if depth is None and self.pending is not None:
                 depth = self.pending.depth
             self.request_id += 1
-            # Merge pending updates by keeping the latest transform per chunk.
             changes = self.pending.transforms if self.pending is not None else {}
             changes.update((w, matrix.copy()) for w, matrix in transforms.items())
             self.pending = _MapUpdate(changes, depth, self.request_id)
@@ -102,8 +101,6 @@ class StreamingMapper:
         window_count = max(self.next_window, max(update.transforms, default=-1) + 1)
         if update.depth is not None:
             corrections = self.solver.solve(update.depth)
-            for window, values in corrections.items():
-                self.store.save_depth_log_scales(window, values)
 
         def new_geometry():
             if not self.mapping_enabled:
@@ -120,6 +117,7 @@ class StreamingMapper:
         self.next_window = window_count
 
     def flush(self):
+        """Persist final layer corrections after the last map update."""
         with self.condition:
             target = self.request_id
             self.condition.wait_for(
@@ -127,6 +125,8 @@ class StreamingMapper:
             )
         if self.finished:
             self.worker.result()
+        for window, values in self.solver.local_corrections():
+            self.store.save_depth_log_scales(window, values)
 
     def close(self):
         with self.condition:

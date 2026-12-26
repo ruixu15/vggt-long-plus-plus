@@ -65,7 +65,6 @@ class LoopMapAdapter(ChunkAdapter):
                 layers, start, latent = self.model.refine_latent_once(
                     batch, inputs, latent
                 )
-            # Backpropagate through the final refinement step.
             latent = latent.detach()
             if last or (stopping and stopping.update(latent, start, step)):
                 return layers, start

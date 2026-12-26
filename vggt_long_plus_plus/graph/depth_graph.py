@@ -89,7 +89,7 @@ class DepthSolver:
     def __init__(self):
         self.system = None
         self.keys = ()
-        self.windows = 0
+        self.frames = {}
         self.scales = None
         self.solution = None
 
@@ -97,7 +97,7 @@ class DepthSolver:
         keys = tuple(snapshot.edges)
         # Newly connected windows can activate earlier edges in the graph.
         append = self.system is not None and keys[: len(self.keys)] == self.keys
-        start = self.windows if append else 0
+        start = len(self.frames) if append else 0
         added = snapshot.areas[start:]
         blocks = [snapshot.edges[k] for k in keys[len(self.keys) if append else 0 :]]
         if append and not added and not blocks:
@@ -119,12 +119,11 @@ class DepthSolver:
         else:
             self.system = RegionalDepthSystem(areas, source, target, weight)
         self.keys = keys
-        self.windows = len(snapshot.areas)
 
     def solve(self, snapshot: DepthSnapshot) -> dict[int, dict[int, np.ndarray]]:
         """Return corrections for local windows whose layer scales changed."""
         scales = snapshot.scales
-        if self.windows == len(snapshot.areas) and self.scales == scales:
+        if len(self.frames) == len(snapshot.frames) and self.scales == scales:
             return {}
         self._update_system(snapshot)
         deltas = [
@@ -132,21 +131,26 @@ class DepthSolver:
             for (a, b), block in snapshot.edges.items()
         ]
         delta = np.concatenate(deltas) if deltas else np.empty(0)
-        state = self.system.solve(delta, self.solution)
-        updated = {}
-        for (kind, chunk_id), frames in snapshot.frames.items():
+        previous = self.solution
+        self.solution = self.system.solve(delta, previous)
+        self.frames = snapshot.frames
+        self.scales = scales
+        return dict(self.local_corrections(previous))
+
+    def local_corrections(self, previous=None):
+        for (kind, chunk_id), frames in self.frames.items():
             if kind != "local":
                 continue
-            changed = self.solution is None or any(
-                section.stop > len(self.solution)
-                or not np.array_equal(state[section], self.solution[section])
-                for section in frames.values()
-            )
-            if changed:
-                updated[chunk_id] = {
-                    frame: np.r_[0.0, state[section]]
+            if previous is not None:
+                sections = frames.values()
+                start = next(iter(sections)).start
+                stop = next(reversed(sections)).stop
+                if np.array_equal(self.solution[start:stop], previous[start:stop]):
+                    continue
+            yield (
+                chunk_id,
+                {
+                    frame: np.concatenate(([0.0], self.solution[section]))
                     for frame, section in frames.items()
-                }
-        self.solution = state
-        self.scales = scales
-        return updated
+                },
+            )

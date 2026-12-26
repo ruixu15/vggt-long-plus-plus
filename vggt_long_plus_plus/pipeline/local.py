@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 def window_batches(windows, adapt):
     remaining = iter(windows)
     for window in remaining:
-        if adapt and len(window.next_overlap) >= 3:
+        if adapt and len(window.next_overlap) >= 2:
             yield (window, next(remaining)), window.next_overlap
         else:
             yield (window,), ()
@@ -40,9 +40,13 @@ class LocalReconstructor:
             or config["loop_chunk"]["use_adapted_weights"]
         )
         self.encoding_cache = FrameEncodingCache()
-        self.ff_enabled = config["alignment"]["scale"]["local_local"]["enabled"]
-        self.confidence_ratio = config["alignment"]["confidence_threshold_ratio"]
-        self.depth_alignment = config["alignment"]["depth"]
+        alignment = config["alignment"]
+        self.use_local_edges = alignment["scale"]["local_local"]["enabled"]
+        self.use_scale_confidence = alignment["scale"][
+            "use_depth_confidence_intersection"
+        ]
+        self.confidence_ratio = alignment["confidence_threshold_ratio"]
+        self.depth_alignment = alignment["depth"]
 
     def _prepare(self, batch):
         windows, shared = batch
@@ -93,13 +97,14 @@ class LocalReconstructor:
 
     def _transition(self, previous_window, previous, window, output):
         shared = previous_window.next_overlap
-        maps_a, maps_b = (prediction.depth for prediction in (previous, output))
         edge = relative_scale_edge(
             ("local", previous_window.chunk_id),
             ("local", window.chunk_id),
-            maps_a,
-            maps_b,
-            confidence=(previous.depth_confidence, output.depth_confidence),
+            previous.depth,
+            output.depth,
+            confidence=(previous.depth_confidence, output.depth_confidence)
+            if self.use_scale_confidence
+            else None,
             confidence_threshold_ratio=self.confidence_ratio,
         )
         registration = camera_registration(
@@ -146,7 +151,7 @@ class LocalReconstructor:
                 window,
                 output,
                 transform,
-                edge if self.ff_enabled else None,
+                edge if self.use_local_edges else None,
                 layers,
                 registration,
                 weights,

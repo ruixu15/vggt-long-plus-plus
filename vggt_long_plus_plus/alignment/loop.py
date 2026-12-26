@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from itertools import pairwise
 
 import numpy as np
@@ -79,22 +80,28 @@ class LoopAlignment:
         self.frames = frames
         self.store = store
         self.depth_graph = depth_graph
-        # The retrieval worker updates the index and the graph worker adds constraints.
         self.detector = None
         self.constraints = []
         self.loop_scale_edges = []
         self.map_alignment = map_alignment
         self.observation_chunk_ids = observation_chunk_ids
         self.image_features = image_features
-        detector_cfg = config["loop_chunk"]["detector"]
-        self.selector = LoopSelector(detector_cfg)
-        self.rotation_threshold_deg = float(detector_cfg["rotation_threshold_deg"])
+        alignment = config["alignment"]
+        self.use_scale_confidence = alignment["scale"][
+            "use_depth_confidence_intersection"
+        ]
+        self.confidence_ratio = alignment["confidence_threshold_ratio"]
+        self.detector_config = config["loop_chunk"]["detector"]
+        self.selector = LoopSelector(self.detector_config)
+        self.rotation_threshold_deg = float(
+            self.detector_config["rotation_threshold_deg"]
+        )
 
     def retrieve(self, frame_ids, inference_lock):
         if self.detector is None:
             with inference_lock:
                 self.detector = SaladLoopDetector(
-                    self.config["loop_chunk"], self.frames
+                    self.detector_config, self.frames, self.config["system"]["device"]
                 )
         return self.detector.observe(frame_ids, inference_lock)
 
@@ -134,38 +141,26 @@ class LoopAlignment:
         frames = (loop.candidate.frame_a, loop.candidate.frame_b)
         features = [
             self.image_features.get(
-                frame, size, lambda: load_gray_image(self.frames, frame, size)
+                frame, size, partial(load_gray_image, self.frames, frame, size)
             )
             for frame, size in zip(frames, geometry.image_sizes, strict=True)
         ]
         source, target = mutual_sift_matches(*features)
         rotation = relative_rotation_from_matches(source, target, *geometry.intrinsics)
-        angle = None
-        if rotation is not None:
-            angle = float(
-                np.degrees(
-                    np.arccos(
-                        np.clip(
-                            (np.trace(geometry.relative_rotation.T @ rotation) - 1) / 2,
-                            -1,
-                            1,
-                        )
-                    )
-                )
-            )
-        return angle is not None and angle <= self.rotation_threshold_deg
+        if rotation is None:
+            return False
+        cosine = (np.trace(geometry.relative_rotation.T @ rotation) - 1) / 2
+        angle = np.degrees(np.arccos(np.clip(cosine, -1, 1)))
+        return angle <= self.rotation_threshold_deg
 
     def infer(self, adapter, inference_lock, task) -> LoopResult | None:
         loop = task.window
-        if not self.verify(task):
-            logger.info(
-                f"LOOP | rejected id={loop.loop_id} by image geometry",
-            )
-            return None
         if self.selector.redundant(loop):
             return None
+        if not self.verify(task):
+            logger.info("LOOP | rejected id=%d by image geometry", loop.loop_id + 1)
+            return None
         self.selector.accept(loop)
-        # Load local observations in parallel with joint loop reconstruction.
         with ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="loop-read"
         ) as reader:
@@ -198,8 +193,9 @@ class LoopAlignment:
         )
         for chunk_id, pairs in groups.items():
             frames = sorted({frame for _, frame in pairs})
-            for name in ("depth", "depth_confidence"):
-                observations.load_field(chunk_id, name, frames)
+            observations.load_field(chunk_id, "depth", frames)
+            if self.use_scale_confidence or self.depth_graph is not None:
+                observations.load_field(chunk_id, "depth_confidence", frames)
             if self.depth_graph is not None:
                 observations.load_depth_layers(chunk_id, frames)
         return observations
@@ -276,8 +272,8 @@ class LoopAlignment:
         )
         logger.info(
             f"LOOP | loop={loop_window.loop_id + 1} "
-            f"windows={loop_window.local_chunk_a}->"
-            f"{loop_window.local_chunk_b} frames={len(actual_frame_ids)} "
+            f"windows={loop_window.local_chunk_a + 1}->"
+            f"{loop_window.local_chunk_b + 1} frames={len(actual_frame_ids)} "
             f"scale={measurement_b_to_a.scale:.3g}",
         )
         return LoopConstraint(
@@ -302,30 +298,27 @@ class LoopAlignment:
         output,
         observations,
     ):
-        local_maps = observations.load_field(local_chunk_id, "depth", actual_frame_ids)
-        loop_maps = output.depth
-        loop_maps = {
-            frame: loop_maps[inference]
-            for frame, inference in zip(actual_frame_ids, inference_ids, strict=True)
-        }
-        local_depth_confidence = observations.load_field(
-            local_chunk_id,
-            "depth_confidence",
-            actual_frame_ids,
-        )
-        loop_depth_confidence = {
-            frame: output.depth_confidence[inference]
-            for frame, inference in zip(actual_frame_ids, inference_ids, strict=True)
-        }
+        def by_frame(values):
+            return {
+                f: values[i]
+                for f, i in zip(actual_frame_ids, inference_ids, strict=True)
+            }
+
+        confidence = None
+        if self.use_scale_confidence:
+            confidence = (
+                by_frame(output.depth_confidence),
+                observations.load_field(
+                    local_chunk_id, "depth_confidence", actual_frame_ids
+                ),
+            )
         scale_edge = relative_scale_edge(
             ("loop", loop_id),
             ("local", local_chunk_id),
-            loop_maps,
-            local_maps,
-            confidence=(loop_depth_confidence, local_depth_confidence),
-            confidence_threshold_ratio=self.config["alignment"][
-                "confidence_threshold_ratio"
-            ],
+            by_frame(output.depth),
+            observations.load_field(local_chunk_id, "depth", actual_frame_ids),
+            confidence=confidence,
+            confidence_threshold_ratio=self.confidence_ratio,
         )
         relative_scale = float(np.exp(scale_edge.log_ratio))
         local_poses = self.store.load_field(
@@ -340,7 +333,6 @@ class LoopAlignment:
 
     def _depth_factors(self, loop, output, observations, *, published_window):
         settings = self.config["alignment"]["depth"]
-        confidence_ratio = self.config["alignment"]["confidence_threshold_ratio"]
         split, count = len(loop.frame_ids_a), len(loop.frame_ids)
         # Temporal edges connect adjacent slots within each side of the loop.
         temporal_pairs = [
@@ -352,7 +344,7 @@ class LoopAlignment:
             ("loop", loop.loop_id),
             output,
             settings,
-            confidence_ratio,
+            self.confidence_ratio,
             temporal_pairs=temporal_pairs,
         )
         layers.inter_edges = tuple(
@@ -366,7 +358,7 @@ class LoopAlignment:
                 layers,
                 output,
                 pairs,
-                confidence_threshold_ratio=confidence_ratio,
+                confidence_threshold_ratio=self.confidence_ratio,
             )
         )
         return layers.factors()

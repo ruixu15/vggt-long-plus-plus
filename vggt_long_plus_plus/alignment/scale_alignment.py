@@ -68,7 +68,9 @@ class ScaleGraphAlignment:
         self.previous = None
         alignment = config["alignment"]
         self.confidence_ratio = alignment["confidence_threshold_ratio"]
-        self.use_confidence = alignment["scale"]["use_depth_confidence_intersection"]
+        self.use_scale_confidence = alignment["scale"][
+            "use_depth_confidence_intersection"
+        ]
         self.committed_windows = 0
         self.optimization_id = 0
         self.map_alignment = map_alignment
@@ -130,7 +132,7 @@ class ScaleGraphAlignment:
                     previous.depth,
                     output.depth,
                     confidence=(previous.depth_confidence, output.depth_confidence)
-                    if self.use_confidence
+                    if self.use_scale_confidence
                     else None,
                     confidence_threshold_ratio=self.confidence_ratio,
                 ),
@@ -150,7 +152,8 @@ class ScaleGraphAlignment:
             else None,
         )
         logger.info(
-            f"Keyframe chunk {window.chunk_id}: {len(selected_frame_ids)} frames, {len(scale_edges)} scale constraints",
+            f"KEYFRAME | window={window.chunk_id + 1} frames={len(selected_frame_ids)} "
+            f"scale_edges={len(scale_edges)}",
         )
         return result
 
@@ -161,8 +164,7 @@ class ScaleGraphAlignment:
         self.map_alignment.add_calibration(result.calibrated_window)
         self.committed_windows += 1
         logger.info(
-            f"KEYFRAME | window={result.chunk_id} committed "
-            f"total={self.committed_windows} "
+            f"KEYFRAME | window={result.chunk_id + 1} committed "
             f"scale_factors={len(self.scale_graph.edges)}",
         )
         cadence = self.config["alignment"]["scale"]["optimize_every_keyframe"]
@@ -174,8 +176,8 @@ class ScaleGraphAlignment:
     def optimize(self, trigger: str) -> None:
         """Reuse current window scales on loop closure."""
         if trigger in {"keyframe", "final"}:
-            self._optimize_scale(trigger, self.optimization_id)
             self.optimization_id += 1
+            self._optimize_scale(trigger, self.optimization_id)
         transforms = self.map_alignment.transforms_at_scales(
             self.scale_graph.local_scales
         )
@@ -271,25 +273,23 @@ class ScaleGraphAlignment:
                 observations.load_field(chunk_id, "depth", frame_ids),
                 output.image_size,
             )
-            confidence = (
-                resize_maps(
-                    observations.load_field(chunk_id, "depth_confidence", frame_ids),
-                    output.image_size,
+            confidence = None
+            if self.use_scale_confidence:
+                local_confidence = observations.load_field(
+                    chunk_id, "depth_confidence", frame_ids
                 )
-                if self.use_confidence
-                else None
-            )
+                confidence = (
+                    resize_maps(local_confidence, output.image_size),
+                    output.depth_confidence,
+                )
             edges.append(
                 relative_scale_edge(
                     ("local", chunk_id),
                     ("keyframe", window.chunk_id),
                     local_maps,
                     output.depth,
-                    confidence=(confidence, output.depth_confidence)
-                    if self.use_confidence
-                    else None,
+                    confidence=confidence,
                     confidence_threshold_ratio=self.confidence_ratio,
                 )
             )
-            del local_maps, confidence
         return tuple(edges)

@@ -160,11 +160,11 @@ class LoopSelector:
 class SaladLoopDetector:
     """Retrieve causal image matches from an incremental SALAD index."""
 
-    def __init__(self, config, frames):
+    def __init__(self, config, frames, device):
         from vggt_long_plus_plus.models.retrieval.encoder import SaladEncoder
 
-        self.index = LoopIndex(config["detector"])
-        self.encoder = SaladEncoder(config["detector"], frames)
+        self.index = LoopIndex(config)
+        self.encoder = SaladEncoder(config, frames, device)
 
     def observe(self, frame_ids, inference_lock):
         descriptors = self.encoder.extract_descriptors(frame_ids, inference_lock)

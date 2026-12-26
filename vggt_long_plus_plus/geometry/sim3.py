@@ -120,6 +120,3 @@ class Sim3:
 
     def right_plus(self, delta: np.ndarray) -> "Sim3":
         return self.compose(Sim3.exp(delta))
-
-    def rotation_angle_deg(self) -> float:
-        return float(np.degrees(Rotation.from_matrix(self.rotation).magnitude()))

@@ -6,6 +6,5 @@ alignment:
   scale:
     prior_weight: 0.3333333333333333
 online_adaptation:
-  activation_checkpoint: true
   lora:
     global_blocks: [6, 7, 8, 9, 10, 11]

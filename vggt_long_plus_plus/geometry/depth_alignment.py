@@ -269,7 +269,6 @@ def build_regional_context(
         frames = dict(zip(frame_ids, executor.map(segment, frame_ids)))
     temporal = []
     if temporal_pairs is None:
-        # Temporal factors join consecutive observations in the input sequence.
         temporal_pairs = ((a, b) for a, b in pairwise(frames) if b == a + 1)
     for first, second in temporal_pairs:
         for src, dst, iou, pixels in layer_matches(
