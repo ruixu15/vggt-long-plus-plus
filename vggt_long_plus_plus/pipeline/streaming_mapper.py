@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from threading import Condition
 
+from vggt_long_plus_plus.config import confidence_ratio
 from vggt_long_plus_plus.graph.depth_graph import DepthSnapshot, DepthSolver
 from vggt_long_plus_plus.storage.streaming_map import (
     MapBlockWriter,
@@ -33,7 +34,8 @@ class StreamingMapper:
         self.stopping = self.finished = False
         self.request_id = self.committed_request = 0
         self.next_window = 0
-        self.mapping_enabled = float(artifacts.config["mapping"]["sample_ratio"]) > 0
+        self.sample_ratio = float(artifacts.config["mapping"]["sample_ratio"])
+        self.confidence_ratio = confidence_ratio(artifacts.config, "mapping")
         self.path = artifacts.output / "stream_map.sqlite3"
         try:
             self.writer = self.executor.submit(MapBlockWriter, self.path).result()
@@ -78,13 +80,12 @@ class StreamingMapper:
                     self.condition.notify_all()
 
     def _new_geometry(self, window):
-        cfg = self.artifacts.config["mapping"]
         frames = window.owned_ids
         samples = self.store.sample_point_map(
             window.chunk_id,
             frames,
-            confidence_threshold_ratio=float(cfg["confidence_threshold_ratio"]),
-            sample_ratio=float(cfg["sample_ratio"]),
+            confidence_threshold_ratio=self.confidence_ratio,
+            sample_ratio=self.sample_ratio,
             rng=self.artifacts.rng,
             apply_depth_alignment=False,
             static_only=self.artifacts.config["model"].get("motion", False),
@@ -103,7 +104,7 @@ class StreamingMapper:
             corrections = self.solver.solve(update.depth)
 
         def new_geometry():
-            if not self.mapping_enabled:
+            if self.sample_ratio <= 0:
                 return
             for w in range(self.next_window, window_count):
                 block = self._new_geometry(self.windows[w])

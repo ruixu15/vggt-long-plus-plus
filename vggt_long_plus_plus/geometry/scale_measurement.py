@@ -1,4 +1,4 @@
-"""Scalar observations for shared-frame window scale estimation."""
+"""Shared depth observations and relative window scales."""
 
 from __future__ import annotations
 
@@ -19,50 +19,51 @@ def window_log_scale_ratio(
     values_a: Mapping[int, np.ndarray],
     values_b: Mapping[int, np.ndarray],
     confidence: tuple[Mapping[int, np.ndarray], Mapping[int, np.ndarray]] | None = None,
-    confidence_threshold_ratio: float = 0.1,
+    confidence_threshold_ratio: float | None = 0.1,
 ) -> tuple[float, tuple[int, ...]]:
     """Take the median log depth ratio over pixels, then over shared frames."""
-    ratios = {}
-    for frame in sorted(values_a.keys() & values_b.keys()):
-        a, b = values_a[frame], values_b[frame]
-        valid = np.isfinite(a) & (a > 0) & np.isfinite(b) & (b > 0)
-        if confidence is not None:
-            valid &= paired_confidence_mask(
-                confidence[0][frame],
-                confidence[1][frame],
-                confidence_threshold_ratio,
-            )
-        if valid.any():
-            ratios[frame] = _median_log_ratio(a[valid], b[valid])
+    ratios = {
+        frame: _median_log_ratio(a[valid], b[valid])
+        for frame, _, a, b, valid in shared_depth_pixels(
+            values_a, values_b, confidence, confidence_threshold_ratio
+        )
+    }
     if not ratios:
         raise ValueError("Shared windows have no scale observations")
     return float(np.median(list(ratios.values()))), tuple(ratios)
 
 
-def confidence_mask(confidence, ratio: float):
-    """Select finite observations above a fraction of their median confidence."""
-    valid = np.isfinite(confidence)
-    if valid.any():
-        valid &= confidence > ratio * np.median(confidence[valid])
+def shared_depth_pixels(depth_a, depth_b, confidence, ratio, frame_pairs=None):
+    """Pair observations of the same image by frame ID or loop slot."""
+    if frame_pairs is None:
+        frame_pairs = ((f, f) for f in sorted(depth_a.keys() & depth_b.keys()))
+    for i, j in frame_pairs:
+        a, b = depth_a[i], depth_b[j]
+        valid = np.isfinite(a) & (a > 0) & np.isfinite(b) & (b > 0)
+        if confidence is not None and ratio is not None:
+            valid &= paired_confidence_mask(confidence[0][i], confidence[1][j], ratio)
+        if valid.any():
+            yield i, j, a, b, valid
+
+
+def valid_depth_mask(depth, confidence, ratio):
+    valid = np.isfinite(depth) & (depth > 0)
+    if ratio is not None:
+        finite = np.isfinite(confidence)
+        if finite.any():
+            finite &= confidence > ratio * np.median(confidence[finite])
+        valid &= finite
     return valid
 
 
-def paired_confidence_threshold(confidence_a, confidence_b, ratio: float) -> float:
-    """One threshold from finite full-frame confidence observations."""
-    finite_a, finite_b = np.isfinite(confidence_a), np.isfinite(confidence_b)
-    if not finite_a.any() or not finite_b.any():
-        return float("inf")
-    return float(
-        ratio
-        * min(np.median(confidence_a[finite_a]), np.median(confidence_b[finite_b]))
-    )
-
-
 def paired_confidence_mask(confidence_a, confidence_b, ratio: float):
-    threshold = paired_confidence_threshold(confidence_a, confidence_b, ratio)
-    return (
-        np.isfinite(confidence_a)
-        & np.isfinite(confidence_b)
-        & (confidence_a > threshold)
-        & (confidence_b > threshold)
-    )
+    """Use the lower of the two full-frame medians for both observations."""
+    finite_a, finite_b = np.isfinite(confidence_a), np.isfinite(confidence_b)
+    valid = finite_a & finite_b
+    if valid.any():
+        median = min(
+            np.median(confidence_a[finite_a]), np.median(confidence_b[finite_b])
+        )
+        threshold = float(ratio * median)
+        valid &= (confidence_a > threshold) & (confidence_b > threshold)
+    return valid

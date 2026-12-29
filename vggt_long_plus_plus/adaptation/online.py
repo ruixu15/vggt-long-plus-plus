@@ -7,6 +7,8 @@ import logging
 import torch
 from torch.optim import AdamW
 
+from vggt_long_plus_plus.config import confidence_ratio
+
 from .consistency import consistency_loss
 from .epipolar import image_epipolar_loss
 from .observations import ImageMatcher
@@ -22,7 +24,7 @@ class CameraGuidedAdaptation:
         self.epipolar_weight = float(self.loss["lambda_epipolar"])
         if self.epipolar_weight:
             matching = config["image_matching"]
-            self.confidence_ratio = matching["confidence_threshold_ratio"]
+            self.confidence_ratio = confidence_ratio(config, "image_matching")
             self.matcher = ImageMatcher(
                 adapter.device, image_features, matching["frame_interval"]
             )
@@ -74,7 +76,7 @@ class CameraGuidedAdaptation:
                 motion_threshold=float(self.loss["epipolar_motion_threshold"]),
                 confidence_threshold_ratio=self.confidence_ratio,
             )
-        if self.adapter.metric:
+        if self.loss["square_total"]:
             loss = 0.5 * loss.square()
         updated = self._step(loss)
         self.optimizer.zero_grad(set_to_none=True)

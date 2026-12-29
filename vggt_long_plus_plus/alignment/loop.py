@@ -14,6 +14,7 @@ from vggt_long_plus_plus.chunks.loop import (
     LoopSelector,
     SaladLoopDetector,
 )
+from vggt_long_plus_plus.config import alignment_confidence
 from vggt_long_plus_plus.geometry.affine_alignment import CalibratedChunk
 from vggt_long_plus_plus.geometry.camera_alignment import camera_registration
 from vggt_long_plus_plus.geometry.depth_alignment import (
@@ -86,11 +87,7 @@ class LoopAlignment:
         self.map_alignment = map_alignment
         self.observation_chunk_ids = observation_chunk_ids
         self.image_features = image_features
-        alignment = config["alignment"]
-        self.use_scale_confidence = alignment["scale"][
-            "use_depth_confidence_intersection"
-        ]
-        self.confidence_ratio = alignment["confidence_threshold_ratio"]
+        self.confidence_ratio, self.use_scale_confidence = alignment_confidence(config)
         self.detector_config = config["loop_chunk"]["detector"]
         self.selector = LoopSelector(self.detector_config)
         self.rotation_threshold_deg = float(
@@ -194,7 +191,9 @@ class LoopAlignment:
         for chunk_id, pairs in groups.items():
             frames = sorted({frame for _, frame in pairs})
             observations.load_field(chunk_id, "depth", frames)
-            if self.use_scale_confidence or self.depth_graph is not None:
+            if self.use_scale_confidence or (
+                self.depth_graph is not None and self.confidence_ratio is not None
+            ):
                 observations.load_field(chunk_id, "depth_confidence", frames)
             if self.depth_graph is not None:
                 observations.load_depth_layers(chunk_id, frames)

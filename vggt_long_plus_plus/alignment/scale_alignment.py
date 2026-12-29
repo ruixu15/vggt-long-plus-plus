@@ -11,6 +11,7 @@ import numpy as np
 from vggt_long_plus_plus.adaptation.corrections import WeightSnapshot
 from vggt_long_plus_plus.adapters.inputs import FrameEncodingCache
 from vggt_long_plus_plus.chunks.keyframe import KeyframeChunk
+from vggt_long_plus_plus.config import alignment_confidence
 from vggt_long_plus_plus.geometry.affine_alignment import CalibratedChunk
 from vggt_long_plus_plus.geometry.depth_alignment import (
     RegionFactors,
@@ -66,11 +67,7 @@ class ScaleGraphAlignment:
         self.scale_graph = scale_graph
         self.encoding_cache = FrameEncodingCache()
         self.previous = None
-        alignment = config["alignment"]
-        self.confidence_ratio = alignment["confidence_threshold_ratio"]
-        self.use_scale_confidence = alignment["scale"][
-            "use_depth_confidence_intersection"
-        ]
+        self.confidence_ratio, self.use_scale_confidence = alignment_confidence(config)
         self.committed_windows = 0
         self.optimization_id = 0
         self.map_alignment = map_alignment

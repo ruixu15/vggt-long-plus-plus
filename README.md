@@ -28,7 +28,7 @@
 
 - `[26 Dec 2026]` 🔥 **Long-sequence 3D reconstruction, nearly solved?**
 
-  [VGGT-Long++ (LoopMap)](docs/loopmap/README.md) achieves **sub-meter ATE** on all 10 evaluated Oxford Spires sequences. It also enables streaming dense 3D reconstruction, averaging **18 FPS** on KITTI with a peak GPU memory allocation of just **6.08 GiB**.
+  [VGGT-Long++ (LoopMap)](docs/loopmap/README.md) achieves **sub-meter ATE** on all 10 evaluated Oxford Spires sequences. It also enables streaming dense 3D reconstruction, averaging **18 FPS** on KITTI with a peak GPU memory allocation of just **6.09 GiB**.
 
   ***Or are our benchmarks simply not long enough?*** 👀
 
@@ -37,7 +37,7 @@
 
 ### Updates
 
-- `[26 Dec 2026]` Added support for [LoopMap](docs/loopmap/README.md), achieving mean ATE RMSEs of **4.04 m** on KITTI, **0.45 m** on Oxford Spires, and **3.13 m** on VBR. [Results and ablations](docs/loopmap/README.md#evaluation)
+- `[26 Dec 2026]` Added support for [LoopMap](docs/loopmap/README.md), achieving mean ATE RMSEs of **4.00 m** on KITTI, **0.45 m** on Oxford Spires, and **3.11 m** on VBR. [Results and ablations](docs/loopmap/README.md#evaluation)
 - `[18 Dec 2026]` Refactored the codebase around a unified backbone interface.
 - `[18 Dec 2026]` Added support for [Depth Anything 3](docs/da3/README.md).
 - `[16 Dec 2026]` Added [4D reconstruction and point tracking](docs/pi4/README.md#usage) for long monocular videos with π⁴. [Gallery](docs/pi4/README.md#gallery)

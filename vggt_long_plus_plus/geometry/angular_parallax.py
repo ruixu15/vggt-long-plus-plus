@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from .scale_measurement import confidence_mask
+from .scale_measurement import valid_depth_mask
 
 
 @njit(cache=True, nogil=True)
@@ -31,13 +31,9 @@ def camera_points_from_depth(
     depth: np.ndarray,
     intrinsics: np.ndarray,
     confidence: np.ndarray,
-    confidence_threshold_ratio: float = 0.1,
+    confidence_threshold_ratio: float | None = 0.1,
 ) -> np.ndarray:
-    valid = (
-        np.isfinite(depth)
-        & (depth > 0.0)
-        & confidence_mask(confidence, confidence_threshold_ratio)
-    )
+    valid = valid_depth_mask(depth, confidence, confidence_threshold_ratio)
     inverse_intrinsic = np.linalg.inv(
         np.asarray(intrinsics, dtype=np.float32).reshape(3, 3)
     )

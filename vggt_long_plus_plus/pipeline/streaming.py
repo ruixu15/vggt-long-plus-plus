@@ -18,6 +18,7 @@ from vggt_long_plus_plus.alignment.scale_alignment import (
     ScaleGraphAlignment,
 )
 from vggt_long_plus_plus.chunks.keyframe import KeyframeChunk, KeyframeSelector
+from vggt_long_plus_plus.config import confidence_ratio
 from vggt_long_plus_plus.geometry.angular_parallax import (
     angular_parallax_score,
     camera_points_from_depth,
@@ -53,9 +54,7 @@ class StreamingPipeline:
         self.image_features = image_features
         self.inference_lock = Lock()
         self.next_retrieval = None
-        self.depth_confidence_threshold_ratio = config["alignment"][
-            "confidence_threshold_ratio"
-        ]
+        self.confidence_ratio = confidence_ratio(config, "alignment")
         self.selector = selector
         self.use_keyframe_weights = config["keyframe_chunk"]["use_adapted_weights"]
         self.use_loop_weights = config["loop_chunk"]["use_adapted_weights"]
@@ -209,7 +208,7 @@ class StreamingPipeline:
                     output.depth[frame_id],
                     output.intrinsics[frame_id],
                     output.depth_confidence[frame_id],
-                    confidence_threshold_ratio=self.depth_confidence_threshold_ratio,
+                    confidence_threshold_ratio=self.confidence_ratio,
                 )
                 self.last_keyframe_geometry = _KeyframeGeometry(
                     pose.inverse(),

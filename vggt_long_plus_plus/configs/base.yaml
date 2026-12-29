@@ -3,9 +3,7 @@ system:
   device: cuda
 model:
   backbone: pi3
-  weights: weights/Pi3/model.safetensors
   image_width: 504
-  frame_order_mode: random_shuffle
 local_chunk:
   chunk_size: 20
   chunk_overlap: 3
@@ -29,6 +27,8 @@ loop_chunk:
     chord_arc_threshold: 0.80
     nms_chunk_radius: 2
     rotation_threshold_deg: 90.0
+confidence:
+  enabled: true
 alignment:
   confidence_threshold_ratio: 0.1
   scale:
@@ -60,17 +60,6 @@ image_matching:
 online_adaptation:
   enabled: true
   activation_checkpoint: true
-  head_checkpoint: true
-  lora:
-    global_blocks:
-    - 10
-    - 11
-    - 12
-    - 13
-    - 14
-    - 15
-    rank: 64
-    alpha: 64
   optimizer:
     learning_rate: 0.0005
     weight_decay: 0.01
@@ -78,6 +67,8 @@ online_adaptation:
     beta2: 0.999
     eps: 1.0e-08
   loss:
+    use_ray_loss: false
+    square_total: false
     intrinsic_huber_delta: 0.1
     lambda_rotation: 1.0
     lambda_translation: 1.0

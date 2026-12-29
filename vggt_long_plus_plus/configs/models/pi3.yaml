@@ -1,0 +1,10 @@
+model:
+  backbone: pi3
+  weights: weights/Pi3/model.safetensors
+  frame_order_mode: random_shuffle
+online_adaptation:
+  head_checkpoint: true
+  lora:
+    global_blocks: [10, 11, 12, 13, 14, 15]
+    rank: 64
+    alpha: 64

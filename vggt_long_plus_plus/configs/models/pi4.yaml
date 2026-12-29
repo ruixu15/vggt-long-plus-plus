@@ -1,6 +1,7 @@
 model:
   backbone: pi4
   weights: weights/Pi4/model.safetensors
+  frame_order_mode: random_shuffle
 alignment:
   scale:
     prior_weight: 0.3333333333333333
@@ -10,3 +11,6 @@ online_adaptation:
     weight_decay: 0.5
     beta2: 0.5
     eps: 0.001
+  loss:
+    use_ray_loss: true
+    square_total: true

@@ -160,21 +160,23 @@ class PredictionStore:
             confidence = output.depth_confidence
         else:
             maps = self.load_geometry(chunk_id, frame_ids)
-            confidence = self.load_field(chunk_id, "depth_confidence", frame_ids)
+            if confidence_threshold_ratio is not None:
+                confidence = self.load_field(chunk_id, "depth_confidence", frame_ids)
         if static_only:
             ids, masks = self.load_motion(chunk_id, "frames", "dynamic")
             moving = dict(zip(ids, masks, strict=True))
         samples = {}
         for frame, view in maps.items():
-            values = confidence[frame].ravel()
-            finite = np.isfinite(values)
-            median = np.median(values[finite]) if np.any(finite) else np.inf
             valid = view.validity().ravel()
-            valid &= (
-                finite
-                & (values >= confidence_threshold_ratio * median)
-                & (values > 1e-5)
-            )
+            if confidence_threshold_ratio is not None:
+                values = confidence[frame].ravel()
+                finite = np.isfinite(values)
+                median = np.median(values[finite]) if np.any(finite) else np.inf
+                valid &= (
+                    finite
+                    & (values >= confidence_threshold_ratio * median)
+                    & (values > 1e-5)
+                )
             if static_only:
                 valid[moving[frame].ravel()] = False
             indices = np.flatnonzero(valid)

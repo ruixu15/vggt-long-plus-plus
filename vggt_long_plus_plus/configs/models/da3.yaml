@@ -8,3 +8,8 @@ alignment:
 online_adaptation:
   lora:
     global_blocks: [6, 7, 8, 9, 10, 11]
+    rank: 64
+    alpha: 64
+  loss:
+    use_ray_loss: true
+    square_total: true

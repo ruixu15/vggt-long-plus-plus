@@ -10,6 +10,7 @@ import numpy as np
 
 from vggt_long_plus_plus.adapters.inputs import FrameEncodingCache
 from vggt_long_plus_plus.chunks.local import LocalChunk
+from vggt_long_plus_plus.config import alignment_confidence
 from vggt_long_plus_plus.geometry.camera_alignment import camera_registration
 from vggt_long_plus_plus.geometry.depth_alignment import align_local_depth
 from vggt_long_plus_plus.geometry.sim3 import Sim3
@@ -42,10 +43,7 @@ class LocalReconstructor:
         self.encoding_cache = FrameEncodingCache()
         alignment = config["alignment"]
         self.use_local_edges = alignment["scale"]["local_local"]["enabled"]
-        self.use_scale_confidence = alignment["scale"][
-            "use_depth_confidence_intersection"
-        ]
-        self.confidence_ratio = alignment["confidence_threshold_ratio"]
+        self.confidence_ratio, self.use_scale_confidence = alignment_confidence(config)
         self.depth_alignment = alignment["depth"]
 
     def _prepare(self, batch):

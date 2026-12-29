@@ -66,7 +66,9 @@ def resize_layer_depth(depth, layers, image_size):
     return np.divide(total, mass, out=np.full_like(total, np.nan), where=mass > 0)
 
 
-def local_depth_edges(store, chunk_id, source, output, frame_pairs, **options):
+def local_depth_edges(
+    store, chunk_id, source, output, frame_pairs, *, confidence_threshold_ratio
+):
     """Match each prediction occurrence to an immutable local observation."""
     frame_ids = sorted({target for _, target in frame_pairs})
     local = store.load_depth_layers(chunk_id, frame_ids)
@@ -86,15 +88,16 @@ def local_depth_edges(store, chunk_id, source, output, frame_pairs, **options):
         (),
         (),
     )
-    confidence = resize_maps(
-        store.load_field(chunk_id, "depth_confidence", frame_ids), output.image_size
-    )
+    confidence = None
+    if confidence_threshold_ratio is not None:
+        values = store.load_field(chunk_id, "depth_confidence", frame_ids)
+        confidence = output.depth_confidence, resize_maps(values, output.image_size)
     yield from shared_depth_edges(
         source,
         local,
         output.depth,
         depth,
-        (output.depth_confidence, confidence),
+        confidence,
         frame_pairs=frame_pairs,
-        **options,
+        confidence_threshold_ratio=confidence_threshold_ratio,
     )

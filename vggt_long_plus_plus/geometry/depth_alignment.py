@@ -15,7 +15,7 @@ import numpy as np
 from numba import njit
 
 from .depth_solver import solve_layer_corrections
-from .scale_measurement import confidence_mask, paired_confidence_mask
+from .scale_measurement import shared_depth_pixels, valid_depth_mask
 
 ContextKey = tuple[str, int]  # chunk type and ID
 LayerKey = tuple[ContextKey, int, int]  # context, frame or loop slot, label
@@ -133,11 +133,7 @@ def segment_depth(
     depth, confidence, *, segmentation_scale=0.5, confidence_threshold_ratio=0.1
 ):
     depth = depth.astype(np.float64, copy=False)
-    valid = (
-        np.isfinite(depth)
-        & (depth > 0)
-        & confidence_mask(confidence, confidence_threshold_ratio)
-    )
+    valid = valid_depth_mask(depth, confidence, confidence_threshold_ratio)
     log_depth = np.zeros(depth.shape, np.float64)
     np.log(depth, out=log_depth, where=valid)
     source, target, weights = _depth_edges(log_depth, valid)
@@ -195,32 +191,6 @@ def _layer_log_ratios(a, b, pixels, offsets):
     return ratios
 
 
-def depth_layer_observations(
-    source,
-    target,
-    source_depth,
-    target_depth,
-    confidence,
-    *,
-    confidence_threshold_ratio,
-):
-    """Observe every same-image intersection, weighted by its valid pixel area.
-
-    Pixel identity supplies the correspondence; intersection area preserves
-    its weight across region splits and merges.
-    """
-    a, b = source_depth.ravel(), target_depth.ravel()
-    valid = np.isfinite(a) & (a > 0) & np.isfinite(b) & (b > 0)
-    valid &= paired_confidence_mask(
-        confidence[0], confidence[1], confidence_threshold_ratio
-    ).ravel()
-    codes, offsets, pixels = _layer_intersections(source, target, valid)
-    ratios = _layer_log_ratios(a, b, pixels, offsets)
-    for code, count, ratio in zip(codes, np.diff(offsets), ratios):
-        src, dst = divmod(int(code), len(target.log_scales))
-        yield src, dst, count / a.size, float(ratio)
-
-
 def shared_depth_edges(
     source,
     target,
@@ -231,25 +201,20 @@ def shared_depth_edges(
     confidence_threshold_ratio,
     frame_pairs=None,
 ):
-    """Observe the same image, optionally indexed by different occurrence IDs."""
-    if frame_pairs is None:
-        frame_pairs = (
-            (f, f) for f in sorted(source.frames.keys() & target.frames.keys())
-        )
-    for source_frame, target_frame in frame_pairs:
-        for src, dst, weight, ratio in depth_layer_observations(
-            source.frames[source_frame],
-            target.frames[target_frame],
-            source_depth[source_frame],
-            target_depth[target_frame],
-            (confidence[0][source_frame], confidence[1][target_frame]),
-            confidence_threshold_ratio=confidence_threshold_ratio,
-        ):
+    """Weight each layer intersection by its fraction of the image area."""
+    for i, j, a, b, valid in shared_depth_pixels(
+        source_depth, target_depth, confidence, confidence_threshold_ratio, frame_pairs
+    ):
+        first, second = source.frames[i], target.frames[j]
+        codes, offsets, pixels = _layer_intersections(first, second, valid.ravel())
+        ratios = _layer_log_ratios(a.ravel(), b.ravel(), pixels, offsets)
+        for code, count, ratio in zip(codes, np.diff(offsets), ratios):
+            src, dst = divmod(int(code), len(second.log_scales))
             yield RegionEdge(
-                (source.key, source_frame, src),
-                (target.key, target_frame, dst),
-                weight,
-                ratio,
+                (source.key, i, src),
+                (target.key, j, dst),
+                count / a.size,
+                float(ratio),
             )
 
 

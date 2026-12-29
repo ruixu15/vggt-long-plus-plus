@@ -31,7 +31,7 @@ def relative_scale_edge(
     values_a: Mapping[int, np.ndarray],
     values_b: Mapping[int, np.ndarray],
     confidence: tuple[Mapping[int, np.ndarray], Mapping[int, np.ndarray]] | None = None,
-    confidence_threshold_ratio: float = 0.1,
+    confidence_threshold_ratio: float | None = 0.1,
 ) -> ScaleEdge:
     """Build a unit-weight scale edge using pixel and frame medians."""
 

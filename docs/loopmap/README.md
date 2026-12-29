@@ -42,7 +42,7 @@ For adaptive stopping, set `local`, `keyframe`, or `loop` under `model.iteration
 | VGGT-Long++ (π³) | 10.55 | <ins>1.41</ins> | <ins>3.59</ins> |
 | [VGGT-Long++ (DA3)](../da3/README.md#evaluation) | 10.02 | — | — |
 | [VGGT-Long++ (π⁴)](../pi4/README.md#evaluation) | <ins>7.21</ins> | 2.54 | 6.64 |
-| **VGGT-Long++ (LoopMap)** | **4.04** | **0.45** | **3.13** |
+| **VGGT-Long++ (LoopMap)** | **4.00** | **0.45** | **3.11** |
 
 <details>
 <summary><strong>KITTI Odometry</strong> · 11 sequences</summary>
@@ -60,8 +60,8 @@ For adaptive stopping, set `local`, `keyframe`, or `loop` under `model.iteration
 | CLoSeR | 6.58 | 41.80 | 28.38 | 4.88 | 1.82 | 6.58 | 4.77 | 4.87 | 26.51 | 5.64 | 8.83 | 12.79 |
 | VGGT-Long++&nbsp;(π³) | 4.50 | 34.14 | 20.04 | <ins>1.49</ins> | **0.50** | 3.09 | 3.91 | 3.32 | 22.39 | 12.09 | 10.53 | 10.55 |
 | VGGT-Long++&nbsp;(DA3) | 4.81 | 26.84 | 28.29 | 4.13 | 1.60 | 2.87 | 2.66 | 2.47 | 20.85 | 8.17 | 7.57 | 10.02 |
-| VGGT-Long++&nbsp;(π⁴) | <ins>2.89</ins> | <ins>17.86</ins> | <ins>14.99</ins> | 4.77 | 2.08 | <ins>2.41</ins> | **1.59** | <ins>1.41</ins> | 18.04 | 9.19 | **4.04** | <ins>7.21</ins> |
-| **VGGT-Long++&nbsp;(LoopMap)** | 2.99 | **5.92** | **10.37** | **0.87** | 0.81 | **1.64** | <ins>1.88</ins> | **0.86** | **9.40** | **5.05** | <ins>4.62</ins> | **4.04** |
+| VGGT-Long++&nbsp;(π⁴) | 2.89 | <ins>17.86</ins> | <ins>14.99</ins> | 4.77 | 2.08 | <ins>2.41</ins> | **1.59** | <ins>1.41</ins> | 18.04 | 9.19 | **4.04** | <ins>7.21</ins> |
+| **VGGT-Long++&nbsp;(LoopMap)** | <ins>2.80</ins> | **5.86** | **10.06** | **1.03** | 0.76 | **1.64** | <ins>1.89</ins> | **0.97** | **9.42** | **4.99** | <ins>4.59</ins> | **4.00** |
 
 </details>
 
@@ -82,7 +82,7 @@ KC = Keble College · OQ = Observatory Quarter · CC = Christ Church · BL = Bod
 | CLoSeR | 3.12 | 2.92 | 1.40 | 3.89 | 5.45 | 5.79 | 2.30 | 1.12 | 8.02 | 5.95 | 4.00 |
 | VGGT-Long++&nbsp;(π³) | <ins>1.09</ins> | 0.73 | 0.64 | 1.88 | <ins>1.44</ins> | <ins>1.81</ins> | 1.45 | 0.20 | 1.99 | <ins>2.86</ins> | <ins>1.41</ins> |
 | VGGT-Long++&nbsp;(π⁴) | 2.94 | 0.82 | 0.47 | 2.84 | 4.02 | 4.40 | 3.66 | 0.31 | 1.95 | 3.97 | 2.54 |
-| **VGGT-Long++&nbsp;(LoopMap)** | **0.29** | **0.18** | **0.13** | **0.20** | **0.45** | **0.81** | **0.85** | **0.05** | **0.97** | **0.60** | **0.45** |
+| **VGGT-Long++&nbsp;(LoopMap)** | **0.26** | **0.14** | **0.14** | **0.16** | **0.56** | **0.80** | **0.82** | **0.06** | **0.96** | **0.57** | **0.45** |
 
 </details>
 
@@ -101,13 +101,13 @@ KC = Keble College · OQ = Observatory Quarter · CC = Christ Church · BL = Bod
 | CLoSeR | 14.23 | 7.43 | 3.71 | 9.78 | 13.04 | 12.92 | 16.93 | 11.15 |
 | VGGT-Long++&nbsp;(π³) | <ins>2.40</ins> | <ins>3.07</ins> | **2.57** | <ins>3.36</ins> | <ins>2.98</ins> | 2.94 | <ins>7.84</ins> | <ins>3.59</ins> |
 | VGGT-Long++&nbsp;(π⁴) | 3.39 | 8.69 | 4.62 | 5.11 | 5.27 | 4.17 | 15.24 | 6.64 |
-| **VGGT-Long++&nbsp;(LoopMap)** | **1.96** | **2.66** | <ins>2.58</ins> | **2.22** | **1.31** | 3.03 | 8.17 | **3.13** |
+| **VGGT-Long++&nbsp;(LoopMap)** | **1.78** | **2.65** | <ins>2.61</ins> | **2.31** | **1.26** | 3.02 | 8.14 | **3.11** |
 
 </details>
 
 Results for the baselines and VGGT-Long++ (π³) are from [our paper](https://arxiv.org/abs/2611.41137).
 
-**Streaming performance.** With online adaptation and gradient checkpointing enabled, VGGT-Long++ (LoopMap) averages **18.00 FPS** across all 11 KITTI Odometry sequences on an NVIDIA RTX 4090, with a peak GPU memory allocation of **6.08 GiB** in PyTorch.
+**Streaming performance.** With online adaptation and gradient checkpointing enabled, VGGT-Long++ (LoopMap) averages **18.08 FPS** across all 11 KITTI Odometry sequences on an NVIDIA RTX 4090, with a peak GPU memory allocation of **6.09 GiB** in PyTorch.
 
 ### Ablation Study
 
@@ -115,9 +115,9 @@ Mean ATE RMSE (m, ↓) for VGGT-Long++ (LoopMap).
 
 | Scale graph | Loop closure | Consistency loss | Epipolar loss | KITTI | Oxford Spires | VBR |
 | :---: | :---: | :---: | :---: | ---: | ---: | ---: |
-| ✗ | ✗ | ✓ | ✓ | 21.18 | 1.11 | 56.45 |
-| ✓ | ✗ | ✓ | ✓ | 7.74 | 0.51 | 29.22 |
-| ✗ | ✓ | ✓ | ✓ | 9.37 | 0.90 | 6.75 |
-| ✓ | ✓ | ✗ | ✗ | <ins>4.13</ins> | <ins>0.46</ins> | **2.56** |
-| ✓ | ✓ | ✓ | ✗ | **4.04** | 0.50 | 3.15 |
-| ✓ | ✓ | ✓ | ✓ | **4.04** | **0.45** | <ins>3.13</ins> |
+| ✗ | ✗ | ✓ | ✓ | 21.09 | 1.16 | 55.87 |
+| ✓ | ✗ | ✓ | ✓ | 8.26 | 0.50 | 29.24 |
+| ✗ | ✓ | ✓ | ✓ | 9.48 | 0.92 | 6.74 |
+| ✓ | ✓ | ✗ | ✗ | 4.13 | 0.48 | **2.56** |
+| ✓ | ✓ | ✓ | ✗ | <ins>4.04</ins> | **0.43** | 3.15 |
+| ✓ | ✓ | ✓ | ✓ | **4.00** | <ins>0.45</ins> | <ins>3.11</ins> |

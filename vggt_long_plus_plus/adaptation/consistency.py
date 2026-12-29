@@ -134,11 +134,12 @@ def consistency_loss(
     if not weight:
         return loss
     delta = float(config["intrinsic_huber_delta"])
-    features = ray_features if metric else intrinsic_features
+    use_rays = config["use_ray_loss"]
+    features = ray_features if use_rays else intrinsic_features
     residual = features(a.intrinsics[:, i], *a.image_size) - features(
         b.intrinsics[:, j], *b.image_size
     )
-    if metric:
+    if use_rays:
         calibration = ray_huber(residual, delta).mean()
     else:
         fx, fy, cx, cy = huber(residual, delta).mean(dim=(0, 1)).unbind()
