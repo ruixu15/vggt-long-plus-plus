@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import torch
 
 from vggt_long_plus_plus.adaptation.corrections import (
@@ -20,6 +22,7 @@ class LoopMapAdapter(ChunkAdapter):
     def _load_model(self, config):
         from loopmap import AdaptiveStoppingConfig, LoopMap
         from loopmap.models._device import device_compute_dtype
+        from safetensors.torch import load_file
 
         self.policies = {
             kind: AdaptiveStoppingConfig()
@@ -27,7 +30,19 @@ class LoopMapAdapter(ChunkAdapter):
             else AdaptiveStoppingConfig(max_steps=steps, cutoff=0.0)
             for kind, steps in config["model"]["iterations"].items()
         }
-        model = LoopMap.from_checkpoint(config["model"]["weights"])
+        model = LoopMap()
+        state = load_file(str(Path(config["model"]["weights"]).expanduser()))
+        head = model.dense_head
+        head.proj = torch.nn.Conv2d(
+            head.proj.in_channels, 2 * head.proj.out_channels, 1, device="meta"
+        )
+        # DenseHead exponentiates both channels. The second yields exp(-logit).
+        for name in ("weight", "bias"):
+            key = f"dense_head.proj.{name}"
+            confidence = state.pop(f"dense_head.proj_conf.{name}")
+            state[key] = torch.cat((state[key], -confidence))
+        model.load_state_dict(state, assign=True)
+
         dtype = device_compute_dtype(self.device)
         if dtype is not None:
             cast_frozen_linears((model.image_encoder, model.aggregator), dtype)
@@ -83,14 +98,14 @@ class LoopMapAdapter(ChunkAdapter):
         camera_tokens = layers[-1][:, :, :start].contiguous()
         pose = self.model.camera_head([camera_tokens], patch_token_start=start)
         with torch.no_grad():
-            depth = self.model.dense_head(
+            depth, inverse_odds = self.model.dense_head(
                 layers, images=batch, patch_token_start=start
-            ).squeeze(-1)
+            ).unbind(-1)
         extrinsics, intrinsics = encoding_to_camera(pose, images.shape[-2:])
         poses = closed_form_inverse_se3(extrinsics[0])
         return NetworkOutput(
             camera_poses=poses.unsqueeze(0),
             intrinsics=intrinsics,
             depth=depth,
-            confidence=depth.new_ones((1, len(images), 1, 1)),
+            confidence=(1 + inverse_odds).reciprocal(),
         )
